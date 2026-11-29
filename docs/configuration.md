@@ -82,6 +82,7 @@ override exists. Durations use Go duration syntax. Byte limits are in bytes.
 | `worker_min_claude_left` | integer | `10` | `0..100` | Pauses workers below quota percentage. | Local worker scheduler |
 | `worker_min_disk_free` | integer | `5368709120` | `0..17592186044416` | Pauses workers below free bytes. | Local worker scheduler |
 | `worker_max_ram_used` | integer | `90` | `1..100` | Pauses workers above RAM percentage. | Local worker scheduler |
+| `quota_refresh_after_seconds` | integer | `600` | `60..86400` | Refreshes older worker quota snapshots on request. | Local worker quota |
 | `queue_max_pending` | integer | `500` | `1..1000000` | Caps queued orchestrator work. | Orchestrator |
 | `workspace_max_concurrent_executions` | integer | `4` | `0..64` | Caps workspace executions; zero stops starts. | Orchestrator |
 | `llm_daily_budget_usd` | float | `0` | `0..1000000` | Sets daily LLM budget; zero disables cap. | Orchestrator |

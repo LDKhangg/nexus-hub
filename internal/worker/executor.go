@@ -1,9 +1,12 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,7 +22,8 @@ const (
 	instructionFileName = "instructions.md"
 	execPrompt          = "Read .nexus/instructions.md in the current directory and carry out the task it describes in this repository. Edit files only inside this directory. Do not commit, push, or open pull requests; the worker does that after you finish. End with a short summary of what you changed."
 	followUpPrompt      = "The owner added follow-up instructions at the end of .nexus/instructions.md (section \"Follow-up\"). Apply them in this repository, then end with a short summary of everything you changed."
-	maxExecStdout       = 8 << 20
+	quotaProbePrompt    = "Reply with OK."
+	maxClaudeStreamLine = 1 << 20
 	maxSummaryRunes     = 2000
 )
 
@@ -37,15 +41,22 @@ type ExecRequest struct {
 // ExecResult is what an executor run produced. FinalMessage is the
 // executor's last message (bounded); it is shown only to the owner.
 type ExecResult struct {
-	ExitCode     int
-	TimedOut     bool
-	TurnLimit    bool
-	Cancelled    bool
-	FinalMessage string
-	SessionID    string
-	Turns        int64
-	InputTokens  int64
-	OutputTokens int64
+	ExitCode          int
+	TimedOut          bool
+	TurnLimit         bool
+	Cancelled         bool
+	FinalMessage      string
+	SessionID         string
+	Turns             int64
+	InputTokens       int64
+	OutputTokens      int64
+	RateLimit         *RateLimitSnapshot
+	SubscriptionLimit bool
+}
+
+// QuotaProber is an optional executor capability used while the worker is idle.
+type QuotaProber interface {
+	Probe(ctx context.Context) (*RateLimitSnapshot, error)
 }
 
 // Executor runs a coding agent in a worktree. Tests use a fake.
@@ -64,6 +75,7 @@ type Executor interface {
 type ClaudeExecutor struct {
 	Bin          string
 	Model        string
+	ProbeModel   string
 	AllowedTools []string
 	Runner       Runner
 }
@@ -77,7 +89,7 @@ func (e *ClaudeExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, 
 	if req.FollowUp {
 		prompt = followUpPrompt
 	}
-	args := []string{"-p", prompt, "--output-format", "json", "--max-turns", strconv.Itoa(max(req.MaxTurns, 1)),
+	args := []string{"-p", prompt, "--output-format", "stream-json", "--verbose", "--max-turns", strconv.Itoa(max(req.MaxTurns, 1)),
 		"--permission-mode", "acceptEdits",
 		"--allowedTools", strings.Join(e.AllowedTools, ","),
 		"--disallowedTools", strings.Join(claudeDisallowedTools, ","),
@@ -88,24 +100,29 @@ func (e *ClaudeExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, 
 	if req.Resume != "" && sessionIDRE.MatchString(req.Resume) {
 		args = append(args, "--resume", req.Resume)
 	}
-	out := newCapBuffer(maxExecStdout)
+	out := newClaudeStream(time.Now)
 	res, err := runExec(ctx, e.Runner, Cmd{Dir: req.Dir, Name: e.Bin, Args: args, Env: req.Env, Stdout: out, OnStart: req.OnStart}, req.Timeout)
 	if err != nil {
 		return res, err
 	}
-	parseClaudeJSON(out.String(), &res)
+	out.apply(&res)
 	return res, nil
 }
 
 var sessionIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// parseClaudeJSON reads the `--output-format json` result object.
+// parseClaudeJSON reads the last result-shaped object from Claude output.
 func parseClaudeJSON(out string, res *ExecResult) {
 	out = strings.TrimSpace(out)
 	if i := strings.LastIndex(out, "\n{"); i >= 0 {
 		out = out[i+1:]
 	}
+	parseClaudeResult([]byte(out), res)
+}
+
+func parseClaudeResult(out []byte, res *ExecResult) bool {
 	var r struct {
+		Type      string `json:"type"`
 		Subtype   string `json:"subtype"`
 		IsError   bool   `json:"is_error"`
 		NumTurns  int64  `json:"num_turns"`
@@ -118,8 +135,8 @@ func parseClaudeJSON(out string, res *ExecResult) {
 			CacheReadTokens     int64 `json:"cache_read_input_tokens"`
 		} `json:"usage"`
 	}
-	if json.Unmarshal([]byte(out), &r) != nil {
-		return
+	if json.Unmarshal(out, &r) != nil || (r.Type != "" && r.Type != "result") {
+		return false
 	}
 	res.FinalMessage = clipRunes(r.Result, maxSummaryRunes)
 	if sessionIDRE.MatchString(r.SessionID) {
@@ -131,7 +148,110 @@ func parseClaudeJSON(out string, res *ExecResult) {
 	if r.Subtype == "error_max_turns" {
 		res.TurnLimit = true
 	}
+	return r.IsError
 }
+
+type claudeStream struct {
+	now       func() time.Time
+	line      []byte
+	overflow  bool
+	result    []byte
+	rateLimit *RateLimitSnapshot
+}
+
+func newClaudeStream(now func() time.Time) *claudeStream {
+	return &claudeStream{now: now, line: make([]byte, 0, 4096)}
+}
+
+func (s *claudeStream) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b == '\n' {
+			s.consume()
+			continue
+		}
+		if !s.overflow {
+			if len(s.line) < maxClaudeStreamLine {
+				s.line = append(s.line, b)
+			} else {
+				s.overflow = true
+				s.line = s.line[:0]
+			}
+		}
+	}
+	return len(p), nil
+}
+
+func (s *claudeStream) consume() {
+	if !s.overflow && len(bytes.TrimSpace(s.line)) > 0 {
+		line := bytes.TrimSpace(s.line)
+		var header struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &header) == nil {
+			switch header.Type {
+			case "rate_limit_event":
+				if snapshot := parseRateLimitEvent(line, s.now()); snapshot != nil {
+					s.rateLimit = mergeRateLimit(s.rateLimit, snapshot)
+				}
+			case "result":
+				s.result = append(s.result[:0], line...)
+			case "":
+				// Keep compatibility with older Claude JSON output and fakes.
+				var probe ExecResult
+				if parseClaudeResult(line, &probe) {
+					s.result = append(s.result[:0], line...)
+				} else if probe.FinalMessage != "" || probe.SessionID != "" || probe.Turns != 0 {
+					s.result = append(s.result[:0], line...)
+				}
+			}
+		}
+	}
+	s.line = s.line[:0]
+	s.overflow = false
+}
+
+func (s *claudeStream) apply(res *ExecResult) {
+	s.consume()
+	if len(s.result) > 0 {
+		isError := parseClaudeResult(s.result, res)
+		lower := strings.ToLower(res.FinalMessage)
+		res.SubscriptionLimit = isError && (strings.Contains(lower, "usage limit") ||
+			strings.Contains(lower, "hit your limit") || strings.Contains(lower, "rate limit"))
+	}
+	res.RateLimit = s.rateLimit
+	if s.rateLimit.rejected() {
+		res.SubscriptionLimit = true
+	}
+}
+
+// Probe requests a fresh Claude rate-limit event without exposing tools or MCP servers.
+func (e *ClaudeExecutor) Probe(ctx context.Context) (*RateLimitSnapshot, error) {
+	dir, err := os.MkdirTemp("", "nexus-hub-quota-")
+	if err != nil {
+		return nil, errors.New("quota probe temporary directory unavailable")
+	}
+	defer os.RemoveAll(dir)
+	model := e.ProbeModel
+	if model == "" {
+		model = DefaultClaudeProbeModel
+	}
+	args := []string{"-p", quotaProbePrompt, "--output-format", "stream-json", "--verbose", "--max-turns", "1",
+		"--model", model, "--no-session-persistence", "--strict-mcp-config", "--tools", "",
+		"--allowedTools", "", "--disallowedTools", strings.Join(claudeDisallowedTools, ","), "--settings", claudeSettingsJSON}
+	out := newClaudeStream(time.Now)
+	_, runErr := runExec(ctx, e.Runner, Cmd{Dir: dir, Name: e.Bin, Args: args, Stdout: out}, 60*time.Second)
+	if runErr != nil {
+		return nil, runErr
+	}
+	var result ExecResult
+	out.apply(&result)
+	if result.RateLimit == nil {
+		return nil, errors.New("quota probe returned no rate-limit event")
+	}
+	return result.RateLimit, nil
+}
+
+var _ io.Writer = (*claudeStream)(nil)
 
 // OpencodeExecutor runs `opencode run`. It has no turn limit flag, so only
 // the wall-clock limit applies; usage is unknown (0).

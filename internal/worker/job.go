@@ -21,16 +21,17 @@ import (
 
 // Result reason codes (REQ-8). Fixed snake_case codes, never free text.
 const (
-	ReasonExecutorCrash   = "executor_crash"
-	ReasonExecutorTimeout = "executor_timeout"
-	ReasonTurnLimit       = "turn_limit"
-	ReasonTestsFailed     = "tests_failed"
-	ReasonDiffTooLarge    = "diff_too_large"
-	ReasonPushFailed      = "push_failed"
-	ReasonPRFailed        = "pr_failed"
-	ReasonLeaseLost       = "lease_lost"
-	ReasonWorkerRestarted = "worker_restarted"
-	ReasonCancelled       = "cancelled"
+	ReasonExecutorCrash     = "executor_crash"
+	ReasonExecutorTimeout   = "executor_timeout"
+	ReasonTurnLimit         = "turn_limit"
+	ReasonSubscriptionLimit = "subscription_limit"
+	ReasonTestsFailed       = "tests_failed"
+	ReasonDiffTooLarge      = "diff_too_large"
+	ReasonPushFailed        = "push_failed"
+	ReasonPRFailed          = "pr_failed"
+	ReasonLeaseLost         = "lease_lost"
+	ReasonWorkerRestarted   = "worker_restarted"
+	ReasonCancelled         = "cancelled"
 	// Codes beyond the brief's list (Rulings): a payload the worker cannot
 	// run, a clone/fetch/worktree/lock failure, and an executor run that
 	// changed nothing.
@@ -614,6 +615,7 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, behavior.WorkerResult
 		r.usage.Turns += res.Turns
 		r.usage.InputTokens += res.InputTokens
 		r.usage.OutputTokens += res.OutputTokens
+		w.setRateLimit(res.RateLimit)
 		r.counts.Turns = r.usage.Turns
 		if res.FinalMessage != "" {
 			final = res.FinalMessage
@@ -631,6 +633,8 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, behavior.WorkerResult
 			}
 			res.Summary = joinSummary(final, res.Summary)
 			return final, res, false
+		case res.SubscriptionLimit:
+			return final, r.result(behavior.WorkerStatusFailed, ReasonSubscriptionLimit, subscriptionLimitSummary(res)), false
 		case res.TimedOut:
 			return final, r.result(behavior.WorkerStatusFailed, ReasonExecutorTimeout,
 				joinSummary(final, fmt.Sprintf("The executor hit the %d-minute wall-clock limit. The worktree is kept.", w.Cfg.Limits.WallMinutes))), false
@@ -657,6 +661,36 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, behavior.WorkerResult
 		followUp = true
 	}
 	return final, behavior.WorkerResult{}, true
+}
+
+func subscriptionLimitSummary(res ExecResult) string {
+	window := "5-hour"
+	var reset *time.Time
+	lower := strings.ToLower(res.FinalMessage)
+	if strings.Contains(lower, "7-day") || strings.Contains(lower, "seven day") || strings.Contains(lower, "weekly") {
+		window = "7-day"
+	}
+	if res.RateLimit != nil {
+		switch {
+		case res.RateLimit.Session != nil && res.RateLimit.Session.Rejected:
+			reset = res.RateLimit.Session.ResetAt
+		case res.RateLimit.Weekly != nil && res.RateLimit.Weekly.Rejected:
+			window = "7-day"
+			reset = res.RateLimit.Weekly.ResetAt
+		case window == "7-day":
+			if res.RateLimit.Weekly != nil {
+				reset = res.RateLimit.Weekly.ResetAt
+			}
+		default:
+			if res.RateLimit.Session != nil {
+				reset = res.RateLimit.Session.ResetAt
+			}
+		}
+	}
+	if reset == nil {
+		return "Claude subscription limit reached: " + window + " window; reset time unknown."
+	}
+	return "Claude subscription limit reached: " + window + " window; reset " + reset.UTC().Format(time.RFC3339) + "."
 }
 
 // sandbox returns the job's empty HOME and gh config directories (under

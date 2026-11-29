@@ -61,6 +61,7 @@ type WorkerNotifierDeps struct {
 	Approvals  ApprovalStore
 	Devices    WorkerAdmin
 	Telemetry  WorkerTelemetryReader
+	Profiles   ProfileStore
 	Thresholds WorkerThresholds
 	Waker      LocalTaskWaker
 	// ReportButtons adds "📤 Đăng lên ClickUp" to the final report of a
@@ -217,7 +218,13 @@ func (n *WorkerNotifier) finished(ctx context.Context, route LocalTaskRoute, job
 		}
 		n.failed(ctx, route, job, text+"\nGửi thêm yêu cầu trong topic rồi bấm Thử lại, hoặc Huỷ.")
 	case WorkerJobFailed:
-		n.failedWith(ctx, route, job, workerFailureText(job.Result), n.reportRow(ctx, route, job))
+		loc := profileLocation(DefaultProfile())
+		if n.d.Profiles != nil {
+			if profile, err := n.d.Profiles.GetProfile(ctx, job.WorkspaceID); err == nil {
+				loc = profileLocation(profile)
+			}
+		}
+		n.failedWith(ctx, route, job, workerFailureTextInLocation(job.Result, loc), n.reportRow(ctx, route, job))
 	}
 	// A job that ended for good finishes its workflow step.
 	if (job.State == WorkerJobSucceeded || job.State == WorkerJobCancelled) && n.d.Waker != nil {
@@ -273,10 +280,16 @@ var workerFailureReasons = map[string]string{
 	"no_changes":       "không có thay đổi nào",
 	"lease_expired":    "máy local mất kết nối quá 24 giờ, việc không được tiếp tục",
 
+	CodeWorkerSubscriptionLimit: "hết hạn mức Claude",
+
 	"executor_unsupported": "claude trên máy local quá cũ, cần cập nhật (tối thiểu 2.1.314)",
 }
 
 func workerFailureText(r *WorkerResult) string {
+	return workerFailureTextInLocation(r, profileLocation(DefaultProfile()))
+}
+
+func workerFailureTextInLocation(r *WorkerResult, loc *time.Location) string {
 	reason := "không rõ nguyên nhân"
 	if r != nil && r.ReasonCode != "" {
 		if t, ok := workerFailureReasons[r.ReasonCode]; ok {
@@ -285,11 +298,37 @@ func workerFailureText(r *WorkerResult) string {
 			reason = "mã lỗi " + r.ReasonCode
 		}
 	}
+	if r != nil && r.ReasonCode == CodeWorkerSubscriptionLimit {
+		if window, reset, ok := parseSubscriptionLimitSummary(r.Summary); ok {
+			reason = fmt.Sprintf("hết hạn mức Claude (%s), reset lúc %s", window, reset.In(loc).Format("15:04 02/01"))
+		}
+		return "Việc thất bại: " + reason + "."
+	}
 	text := "Việc thất bại: " + reason + "."
 	if r != nil && strings.TrimSpace(r.Summary) != "" {
 		text += "\n" + capRunes(strings.TrimSpace(r.Summary), 1000)
 	}
 	return text
+}
+
+func parseSubscriptionLimitSummary(summary string) (string, time.Time, bool) {
+	const prefix = "Claude subscription limit reached: "
+	rest := strings.TrimSpace(summary)
+	if !strings.HasPrefix(rest, prefix) || !strings.HasSuffix(rest, ".") {
+		return "", time.Time{}, false
+	}
+	rest = strings.TrimSuffix(strings.TrimPrefix(rest, prefix), ".")
+	window, resetText, ok := strings.Cut(rest, " window; reset ")
+	if !ok {
+		return "", time.Time{}, false
+	}
+	labels := map[string]string{"5-hour": "5 giờ", "7-day": "7 ngày"}
+	label, ok := labels[window]
+	if !ok {
+		return "", time.Time{}, false
+	}
+	reset, err := time.Parse(time.RFC3339, resetText)
+	return label, reset, err == nil
 }
 
 // failed sends the failure text with Retry and Cancel buttons bound to this

@@ -51,11 +51,13 @@ const (
 	CodeLocalTaskRoute     = "local_task_route_missing"
 )
 
+const CodeWorkerSubscriptionLimit = "subscription_limit"
+
 // KnownLocalTaskReasons returns every code a local task step exposes as a
 // workflow retry or failure reason.
 func KnownLocalTaskReasons() []workflow.ReasonCode {
 	return []workflow.ReasonCode{
-		CodeWorkerCancelled, CodeInstructionPending, CodeLocalTaskRoute,
+		CodeWorkerCancelled, CodeInstructionPending, CodeLocalTaskRoute, CodeWorkerSubscriptionLimit,
 		CodeWorkflowReference, CodeStorageUnavailable,
 	}
 }

@@ -424,6 +424,12 @@ type Job struct {
 	ContinuesAttempt bool
 }
 
+type LlmBudgetNotice struct {
+	WorkspaceID pgtype.UUID
+	Day         pgtype.Date
+	CreatedAt   pgtype.Timestamptz
+}
+
 // Workspace-scoped daily LLM token and estimated cost ledger; counts only, never content.
 type LlmUsageDaily struct {
 	WorkspaceID pgtype.UUID
@@ -842,6 +848,18 @@ type WorkerJob struct {
 	CreatedAt            pgtype.Timestamptz
 	UpdatedAt            pgtype.Timestamptz
 	FinishedAt           pgtype.Timestamptz
+}
+
+type WorkerQuotaRequest struct {
+	ID            int64
+	WorkspaceID   pgtype.UUID
+	DeviceID      pgtype.UUID
+	IntegrationID pgtype.UUID
+	ChatID        int64
+	ThreadID      int64
+	RequestedAt   pgtype.Timestamptz
+	ClosedAt      pgtype.Timestamptz
+	Outcome       pgtype.Text
 }
 
 // Where the topic messages of a local task go, and what it works on; ids and counters only.

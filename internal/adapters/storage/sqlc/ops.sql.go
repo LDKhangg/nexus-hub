@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimBudgetNotice = `-- name: ClaimBudgetNotice :one
+WITH inserted AS (
+    INSERT INTO public.llm_budget_notices (workspace_id, day)
+    VALUES ($1, $2)
+    ON CONFLICT DO NOTHING
+    RETURNING workspace_id
+)
+SELECT EXISTS (SELECT 1 FROM inserted)::boolean AS claimed
+`
+
+type ClaimBudgetNoticeParams struct {
+	WorkspaceID pgtype.UUID
+	Day         pgtype.Date
+}
+
+func (q *Queries) ClaimBudgetNotice(ctx context.Context, arg ClaimBudgetNoticeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, claimBudgetNotice, arg.WorkspaceID, arg.Day)
+	var claimed bool
+	err := row.Scan(&claimed)
+	return claimed, err
+}
+
 const listLLMUsageForDay = `-- name: ListLLMUsageForDay :many
 SELECT provider, model,
        sum(input_tokens)::bigint AS input_tokens,
@@ -47,6 +69,59 @@ func (q *Queries) ListLLMUsageForDay(ctx context.Context, arg ListLLMUsageForDay
 	var items []ListLLMUsageForDayRow
 	for rows.Next() {
 		var i ListLLMUsageForDayRow
+		if err := rows.Scan(
+			&i.Provider,
+			&i.Model,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.CostUsd,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLLMUsageForRange = `-- name: ListLLMUsageForRange :many
+SELECT provider, model,
+       sum(input_tokens)::bigint AS input_tokens,
+       sum(output_tokens)::bigint AS output_tokens,
+       sum(cost_usd)::float8 AS cost_usd
+FROM public.llm_usage_daily
+WHERE workspace_id = $1
+  AND day BETWEEN $2 AND $3
+GROUP BY provider, model
+ORDER BY provider, model
+`
+
+type ListLLMUsageForRangeParams struct {
+	WorkspaceID pgtype.UUID
+	FromDay     pgtype.Date
+	ToDay       pgtype.Date
+}
+
+type ListLLMUsageForRangeRow struct {
+	Provider     string
+	Model        string
+	InputTokens  int64
+	OutputTokens int64
+	CostUsd      float64
+}
+
+// A workspace's token totals and estimated cost over an inclusive UTC date range.
+func (q *Queries) ListLLMUsageForRange(ctx context.Context, arg ListLLMUsageForRangeParams) ([]ListLLMUsageForRangeRow, error) {
+	rows, err := q.db.Query(ctx, listLLMUsageForRange, arg.WorkspaceID, arg.FromDay, arg.ToDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLLMUsageForRangeRow
+	for rows.Next() {
+		var i ListLLMUsageForRangeRow
 		if err := rows.Scan(
 			&i.Provider,
 			&i.Model,

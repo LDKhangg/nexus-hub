@@ -89,6 +89,23 @@ func (q *Queries) CancelWorkerJob(ctx context.Context, arg CancelWorkerJobParams
 	return i, err
 }
 
+const closeQuotaRequest = `-- name: CloseQuotaRequest :exec
+UPDATE public.worker_quota_requests
+SET closed_at = now(),
+    outcome = CASE WHEN $1::boolean THEN 'answered' ELSE 'expired' END
+WHERE id = $2 AND closed_at IS NULL
+`
+
+type CloseQuotaRequestParams struct {
+	Answered bool
+	ID       int64
+}
+
+func (q *Queries) CloseQuotaRequest(ctx context.Context, arg CloseQuotaRequestParams) error {
+	_, err := q.db.Exec(ctx, closeQuotaRequest, arg.Answered, arg.ID)
+	return err
+}
+
 const createWorkerDevice = `-- name: CreateWorkerDevice :one
 INSERT INTO public.worker_devices (workspace_id, name, token_hash, capabilities)
 VALUES ($1, $2, $3, $4)
@@ -216,6 +233,33 @@ func (q *Queries) DeviceHasOtherActiveWorkerJob(ctx context.Context, arg DeviceH
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const deviceHasRefreshableQuotaRequest = `-- name: DeviceHasRefreshableQuotaRequest :one
+SELECT EXISTS (
+    SELECT 1
+    FROM public.worker_quota_requests r
+    LEFT JOIN public.worker_telemetry t ON t.device_id = r.device_id
+    WHERE r.device_id = $1
+      AND r.closed_at IS NULL
+      AND r.requested_at > $2::timestamptz - interval '120 seconds'
+      AND (
+          t.snapshot->>'claude_seen_at' IS NULL
+          OR r.requested_at > (t.snapshot->>'claude_seen_at')::timestamptz
+      )
+)::boolean
+`
+
+type DeviceHasRefreshableQuotaRequestParams struct {
+	DeviceID pgtype.UUID
+	Now      pgtype.Timestamptz
+}
+
+func (q *Queries) DeviceHasRefreshableQuotaRequest(ctx context.Context, arg DeviceHasRefreshableQuotaRequestParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deviceHasRefreshableQuotaRequest, arg.DeviceID, arg.Now)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const expireWorkerLeases = `-- name: ExpireWorkerLeases :many
@@ -543,6 +587,51 @@ func (q *Queries) LeaseWorkerJob(ctx context.Context, arg LeaseWorkerJobParams) 
 	return i, err
 }
 
+const listOpenQuotaRequests = `-- name: ListOpenQuotaRequests :many
+SELECT id, workspace_id, device_id, integration_id, chat_id, thread_id, requested_at
+FROM public.worker_quota_requests
+WHERE closed_at IS NULL
+ORDER BY requested_at, id
+`
+
+type ListOpenQuotaRequestsRow struct {
+	ID            int64
+	WorkspaceID   pgtype.UUID
+	DeviceID      pgtype.UUID
+	IntegrationID pgtype.UUID
+	ChatID        int64
+	ThreadID      int64
+	RequestedAt   pgtype.Timestamptz
+}
+
+func (q *Queries) ListOpenQuotaRequests(ctx context.Context) ([]ListOpenQuotaRequestsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenQuotaRequests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenQuotaRequestsRow
+	for rows.Next() {
+		var i ListOpenQuotaRequestsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.DeviceID,
+			&i.IntegrationID,
+			&i.ChatID,
+			&i.ThreadID,
+			&i.RequestedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkerDevices = `-- name: ListWorkerDevices :many
 SELECT id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at FROM public.worker_devices
 WHERE workspace_id = $1
@@ -772,6 +861,55 @@ func (q *Queries) MarkWorkerDevicesOffline(ctx context.Context, cutoff pgtype.Ti
 		return nil, err
 	}
 	return items, nil
+}
+
+const openQuotaRequest = `-- name: OpenQuotaRequest :one
+WITH quota_lock AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock(hashtextextended(
+        'worker_quota:' || $1::uuid::text || ':' ||
+        $2::uuid::text || ':' || $3::bigint::text || ':' ||
+        $4::bigint::text, 0))
+), existing AS MATERIALIZED (
+    SELECT r.id
+    FROM public.worker_quota_requests r, quota_lock
+    WHERE r.device_id = $1
+      AND r.integration_id = $2
+      AND r.chat_id = $3
+      AND r.thread_id = $4
+      AND r.closed_at IS NULL
+      AND r.requested_at > now() - interval '120 seconds'
+    LIMIT 1
+), inserted AS (
+    INSERT INTO public.worker_quota_requests (
+        workspace_id, device_id, integration_id, chat_id, thread_id)
+    SELECT $5, $1, $2,
+           $3, $4
+    FROM quota_lock
+    WHERE NOT EXISTS (SELECT 1 FROM existing)
+    RETURNING id
+)
+SELECT EXISTS (SELECT 1 FROM inserted)::boolean AS created
+`
+
+type OpenQuotaRequestParams struct {
+	DeviceID      pgtype.UUID
+	IntegrationID pgtype.UUID
+	ChatID        int64
+	ThreadID      int64
+	WorkspaceID   pgtype.UUID
+}
+
+func (q *Queries) OpenQuotaRequest(ctx context.Context, arg OpenQuotaRequestParams) (bool, error) {
+	row := q.db.QueryRow(ctx, openQuotaRequest,
+		arg.DeviceID,
+		arg.IntegrationID,
+		arg.ChatID,
+		arg.ThreadID,
+		arg.WorkspaceID,
+	)
+	var created bool
+	err := row.Scan(&created)
+	return created, err
 }
 
 const pruneWorkerTelemetryHourly = `-- name: PruneWorkerTelemetryHourly :execrows
@@ -1017,9 +1155,39 @@ func (q *Queries) UpdateWorkerJobProgress(ctx context.Context, arg UpdateWorkerJ
 
 const upsertWorkerTelemetry = `-- name: UpsertWorkerTelemetry :exec
 INSERT INTO public.worker_telemetry (device_id, workspace_id, snapshot, received_at)
-VALUES ($1, $2, $3, $4)
+VALUES (
+    $1, $2,
+    CASE
+        WHEN $3::jsonb ? 'claude_observed_at'
+        THEN ($3::jsonb - 'claude_seen_at') ||
+            jsonb_build_object('claude_seen_at', $4::timestamptz)
+        ELSE $3::jsonb - 'claude_seen_at'
+    END,
+    $4)
 ON CONFLICT (device_id) DO UPDATE
-SET snapshot = EXCLUDED.snapshot, received_at = EXCLUDED.received_at
+SET snapshot = CASE
+        WHEN NOT (EXCLUDED.snapshot ?| ARRAY[
+            'claude_session_left_pct', 'claude_session_reset_at',
+            'claude_weekly_left_pct', 'claude_weekly_reset_at',
+            'claude_observed_at'
+        ]) THEN (EXCLUDED.snapshot - 'claude_seen_at') || jsonb_strip_nulls(jsonb_build_object(
+            'claude_session_left_pct', worker_telemetry.snapshot->'claude_session_left_pct',
+            'claude_session_reset_at', worker_telemetry.snapshot->'claude_session_reset_at',
+            'claude_weekly_left_pct', worker_telemetry.snapshot->'claude_weekly_left_pct',
+            'claude_weekly_reset_at', worker_telemetry.snapshot->'claude_weekly_reset_at',
+            'claude_observed_at', worker_telemetry.snapshot->'claude_observed_at',
+            'claude_seen_at', worker_telemetry.snapshot->'claude_seen_at'
+        ))
+        ELSE (EXCLUDED.snapshot - 'claude_seen_at') || jsonb_strip_nulls(jsonb_build_object(
+            'claude_seen_at', CASE
+                WHEN EXCLUDED.snapshot->'claude_observed_at'
+                    IS DISTINCT FROM worker_telemetry.snapshot->'claude_observed_at'
+                THEN to_jsonb(EXCLUDED.received_at)
+                ELSE worker_telemetry.snapshot->'claude_seen_at'
+            END
+        ))
+    END,
+    received_at = EXCLUDED.received_at
 `
 
 type UpsertWorkerTelemetryParams struct {

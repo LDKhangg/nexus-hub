@@ -52,11 +52,13 @@ type Worker struct {
 	Rand    func(n int64) int64
 	Log     *log.Logger
 
-	mu        sync.Mutex
-	counters  behavior.WorkerCounters
-	version   string
-	versionAt time.Time
-	active    string
+	mu           sync.Mutex
+	counters     behavior.WorkerCounters
+	version      string
+	versionAt    time.Time
+	active       string
+	rateLimit    *RateLimitSnapshot
+	quotaProbeAt time.Time
 }
 
 // New wires a Worker with the real hub client, executor, git/gh, ClickUp
@@ -67,7 +69,7 @@ func New(cfg *Config, hubToken string) *Worker {
 	if cfg.Executor == ExecutorOpencode {
 		exec = &OpencodeExecutor{Bin: cfg.ExecutorPaths.Opencode, Model: cfg.Opencode.Model, Agent: cfg.Opencode.Agent, Runner: runner}
 	} else {
-		exec = &ClaudeExecutor{Bin: cfg.ExecutorPaths.Claude, Model: cfg.Claude.Model, AllowedTools: cfg.Claude.AllowedTools, Runner: runner}
+		exec = &ClaudeExecutor{Bin: cfg.ExecutorPaths.Claude, Model: cfg.Claude.Model, ProbeModel: cfg.Claude.ProbeModel, AllowedTools: cfg.Claude.AllowedTools, Runner: runner}
 	}
 	w := &Worker{
 		Cfg:     cfg,
@@ -175,12 +177,53 @@ func (w *Worker) Run(ctx context.Context) error {
 		}
 		back.Reset()
 		if lease == nil {
+			w.refreshQuota(ctx)
 			continue
 		}
 		w.handleLease(ctx, lease)
 	}
 	w.logf("worker: stopped")
 	return nil
+}
+
+type quotaRefreshTaker interface {
+	TakeQuotaRefresh() bool
+}
+
+func (w *Worker) refreshQuota(ctx context.Context) {
+	taker, ok := w.Hub.(quotaRefreshTaker)
+	if !ok || !taker.TakeQuotaRefresh() {
+		return
+	}
+	prober, ok := w.Exec.(QuotaProber)
+	if !ok {
+		return
+	}
+	now := w.now()
+	w.mu.Lock()
+	if now.Before(w.quotaProbeAt.Add(30 * time.Second)) {
+		w.mu.Unlock()
+		return
+	}
+	w.quotaProbeAt = now
+	w.mu.Unlock()
+	snapshot, err := prober.Probe(ctx)
+	if err != nil {
+		w.logf("worker: Claude quota probe failed")
+		return
+	}
+	w.setRateLimit(snapshot)
+}
+
+func (w *Worker) setRateLimit(snapshot *RateLimitSnapshot) {
+	if snapshot == nil {
+		return
+	}
+	copy := *snapshot
+	copy.ObservedAt = w.now()
+	w.mu.Lock()
+	w.rateLimit = mergeRateLimit(w.rateLimit, &copy)
+	w.mu.Unlock()
 }
 
 // Recover handles journaled jobs from an earlier run (REQ-16). A job with
@@ -371,8 +414,7 @@ func (w *Worker) executorSupported(ctx context.Context) bool {
 }
 
 // telemetry builds a bounded snapshot (REQ-18): metrics, executor and its
-// version, counters. Claude subscription limits are left unknown (nil):
-// the local CLI exposes no machine-readable form of them.
+// version, counters and the latest Claude subscription quota snapshot.
 func (w *Worker) telemetry(ctx context.Context, state string) *behavior.WorkerTelemetry {
 	var t behavior.WorkerTelemetry
 	if w.Sys != nil {
@@ -394,8 +436,27 @@ func (w *Worker) telemetry(ctx context.Context, state string) *behavior.WorkerTe
 		t.ExecutorVersion = w.version
 		w.mu.Unlock()
 	}
-	t.ClaudeSessionLeftPct, t.ClaudeSessionResetAt, t.ClaudeWeeklyLeftPct, t.ClaudeWeeklyResetAt = nil, nil, nil, nil
 	w.mu.Lock()
+	if snapshot := w.rateLimit; snapshot != nil {
+		if snapshot.Session != nil {
+			left := snapshot.Session.LeftPct
+			t.ClaudeSessionLeftPct = &left
+			if snapshot.Session.ResetAt != nil {
+				reset := *snapshot.Session.ResetAt
+				t.ClaudeSessionResetAt = &reset
+			}
+		}
+		if snapshot.Weekly != nil {
+			left := snapshot.Weekly.LeftPct
+			t.ClaudeWeeklyLeftPct = &left
+			if snapshot.Weekly.ResetAt != nil {
+				reset := *snapshot.Weekly.ResetAt
+				t.ClaudeWeeklyResetAt = &reset
+			}
+		}
+		observed := snapshot.ObservedAt
+		t.ClaudeObservedAt = &observed
+	}
 	t.Counters = w.counters
 	w.mu.Unlock()
 	if t.Validate() != nil {

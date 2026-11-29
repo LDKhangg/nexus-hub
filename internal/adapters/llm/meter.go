@@ -17,6 +17,13 @@ type UsageLedger interface {
 	LLMCostForDay(ctx context.Context, workspaceID string, day time.Time) (float64, error)
 }
 
+// UsageLedgerReader reads aggregate usage without widening Meter's write and
+// budget dependency. storage.OpsStore implements both interfaces.
+type UsageLedgerReader interface {
+	UsageLedger
+	LLMUsageForRange(ctx context.Context, workspaceID string, fromDay, toDay time.Time) ([]domain.LLMUsageSummary, error)
+}
+
 // ledgerWriteTimeout bounds one ledger write. The write runs on a context
 // detached from the caller's, so a call that finished is still counted
 // when its caller was cancelled right after.
@@ -48,6 +55,8 @@ type Meter struct {
 	// OnRefused, when set, is called once per call refused by the budget
 	// (metrics). It receives nothing about the call.
 	OnRefused func()
+	// OnBudgetRefused is called after a refusal with only routing identifiers.
+	OnBudgetRefused func(ctx context.Context, workspaceID string)
 
 	unknownModels sync.Map // model -> struct{}: logged once
 	lastLog       atomic.Int64
@@ -83,6 +92,9 @@ func (m *Meter) Allow(ctx context.Context, workspaceID string) error {
 	if spent >= m.Budget {
 		if m.OnRefused != nil {
 			m.OnRefused()
+		}
+		if m.OnBudgetRefused != nil {
+			m.OnBudgetRefused(ctx, workspaceID)
 		}
 		return &domain.LLMError{Code: domain.LLMCodeBudgetExceeded}
 	}

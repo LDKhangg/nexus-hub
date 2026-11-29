@@ -72,9 +72,9 @@ func TestWorkerR5_HTTPWaitingPollDoesNotRotateDeliveredToken(t *testing.T) {
 		done <- res{r, time.Since(start)}
 	}()
 	time.Sleep(700 * time.Millisecond)
-	j := h.job(t, workspaceA, nil, `{"instruction":"x"}`)    // wakes poll A
-	time.Sleep(300 * time.Millisecond)                       // no clock change: poll A reads the clock concurrently
-	rb := h.poll(t, tok, 0, map[string]any{"state": "idle"}) // poll B, unblocked
+	j := h.job(t, workspaceA, nil, `{"instruction":"x"}`)                                    // wakes poll A
+	time.Sleep(300 * time.Millisecond)                                                       // no clock change: poll A reads the clock concurrently
+	rb := h.poll(t, tok, 0, map[string]any{"state": "idle", "claude_session_left_pct": 100}) // poll B, unblocked
 	if rb.code != 200 || rb.body["job_id"] != j.ID {
 		t.Fatalf("poll B: %d %s", rb.code, rb.raw)
 	}
