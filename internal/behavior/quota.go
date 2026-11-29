@@ -80,7 +80,11 @@ func (w *InboxWorker) quotaCommand(ctx context.Context, workspaceID string, chat
 		}
 	}
 	lines = append(lines, "API key (ước tính theo bảng giá)")
-	lines = append(lines, fmt.Sprintf("  Hôm nay (UTC): $%.2f / $%.2f", today, w.settings.LLMDailyBudgetUSD))
+	if w.settings.LLMDailyBudgetUSD <= 0 {
+		lines = append(lines, fmt.Sprintf("  Hôm nay (UTC): $%.2f (không đặt ngân sách)", today))
+	} else {
+		lines = append(lines, fmt.Sprintf("  Hôm nay (UTC): $%.2f / $%.2f", today, w.settings.LLMDailyBudgetUSD))
+	}
 	lines = append(lines, quotaMonthLine(day, usage))
 	return strings.Join(lines, "\n"), nil
 }
@@ -114,8 +118,11 @@ func quotaAge(d time.Duration) string {
 }
 
 func quotaWindow(label string, left *int64, reset *time.Time, loc *time.Location, layout string) string {
-	if left == nil || reset == nil {
+	if left == nil {
 		return "    " + label + ": chưa rõ"
+	}
+	if reset == nil {
+		return fmt.Sprintf("    %s: dùng %d%%   reset chưa rõ", label, 100-*left)
 	}
 	return fmt.Sprintf("    %s: dùng %d%%   reset %s", label, 100-*left, reset.In(loc).Format(layout))
 }
