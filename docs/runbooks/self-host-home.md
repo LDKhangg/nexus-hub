@@ -1347,6 +1347,7 @@ device token and cannot pass an Access login.
      token_file: ~/.config/nexus-hub/clickup-token
    claude:
      model: ""                         # empty: the CLI default
+     # probe_model: ""                 # optional small model for quota refresh
      # allowed_tools: [Read, Edit, MultiEdit, Write, Glob, Grep, LS, TodoWrite]   # the default
    repos:
      owner/name:
@@ -1410,6 +1411,9 @@ device token and cannot pass an Access login.
    agent socket is not passed on), or a read-only deploy key. Only configure
    a `test_command` for repositories whose task sources you trust.
 5. Check: `nh worker status`, then `/worker` in Telegram (one card per device).
+
+   After a hub update, rebuild and replace `nh` on the laptop too. The
+   optional `claude.probe_model` selects the model used to refresh `/quota`.
 
 ### Run it as a user service
 

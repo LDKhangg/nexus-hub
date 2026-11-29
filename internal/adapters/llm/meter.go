@@ -55,6 +55,8 @@ type Meter struct {
 	// OnRefused, when set, is called once per call refused by the budget
 	// (metrics). It receives nothing about the call.
 	OnRefused func()
+	// OnBudgetRefused is called after a refusal with only routing identifiers.
+	OnBudgetRefused func(ctx context.Context, workspaceID string)
 
 	unknownModels sync.Map // model -> struct{}: logged once
 	lastLog       atomic.Int64
@@ -90,6 +92,9 @@ func (m *Meter) Allow(ctx context.Context, workspaceID string) error {
 	if spent >= m.Budget {
 		if m.OnRefused != nil {
 			m.OnRefused()
+		}
+		if m.OnBudgetRefused != nil {
+			m.OnBudgetRefused(ctx, workspaceID)
 		}
 		return &domain.LLMError{Code: domain.LLMCodeBudgetExceeded}
 	}

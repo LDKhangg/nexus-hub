@@ -225,7 +225,7 @@ func run() error {
 		policyGates.Waker = taskStore
 		workerNotifier = behavior.NewWorkerNotifier(behavior.WorkerNotifierDeps{
 			Routes: taskStore, Messenger: messenger, Topics: topics, Approvals: behaviors,
-			Devices: workerStore, Telemetry: workerStore, Thresholds: thresholds, Waker: taskStore,
+			Devices: workerStore, Telemetry: workerStore, Profiles: behaviors, Thresholds: thresholds, Waker: taskStore,
 			ReportButtons: reports,
 		})
 		step := &behavior.WorkerRunStep{Jobs: workerStore, Routes: taskStore, Instructions: ag.conversations, Queued: workerNotifier}
@@ -260,6 +260,7 @@ func run() error {
 	}
 	inbox := behavior.NewInboxWorker(behavior.InboxDeps{
 		Workers: workerStore, WorkerTelemetry: workerStore, LocalTasks: taskStore, WorkerJobs: workerStore, WorkerNotifier: workerNotifier,
+		Profiles: behaviors, QuotaUsage: ops.store, QuotaRequests: workerStore,
 		Inbox: behaviors, Approvals: behaviors, Defs: behaviors, Messenger: messenger,
 		Commands: commands, Undoer: engine, Callbacks: engine,
 		Tracer:            &behavior.TraceService{Store: behaviors, Profiles: behaviors, People: ag.people},
@@ -275,7 +276,17 @@ func run() error {
 		OrchestratedTasks: orchPorts.Tasks, OrchestratorPlans: orchPorts.Plans,
 		ClickUpDrafts: clickUpDrafts, ReportDrafts: clickUpDrafts, CommentLinks: topics,
 		ExecutionReports: reports, PolicyGates: policyGates,
-	}, behavior.InboxSettings{PollInterval: s.NoticePollInterval, RequestTimeout: s.NoticeRequestTimeout, CommandTopic: s.TelegramCommandTopic})
+	}, behavior.InboxSettings{
+		PollInterval: s.NoticePollInterval, RequestTimeout: s.NoticeRequestTimeout, CommandTopic: s.TelegramCommandTopic,
+		QuotaRefreshAfter: time.Duration(s.QuotaRefreshAfterSeconds) * time.Second, LLMDailyBudgetUSD: s.LLMDailyBudgetUSD,
+	})
+	quotaFollowUp := &behavior.QuotaFollowUp{
+		Requests: workerStore, Workers: workerStore, Telemetry: workerStore, Profiles: behaviors,
+		Messenger: messenger, SendTimeout: s.NoticeRequestTimeout,
+	}
+	configureBudgetNotice(ops.meter, ops.store, behaviors,
+		ownerChats{integrations: integrations, ownerChatID: s.OwnerTelegramChatID}, messenger,
+		s.LLMDailyBudgetUSD, s.NoticeRequestTimeout)
 	// A done/closed ClickUp task closes its topic once no execution of it is
 	// active (status events and a periodic sweep).
 	lifecycle, err := buildTopicLifecycle(pool, s, integrations, ag, resolver, messenger, workflows.store, workspaces)
@@ -284,7 +295,7 @@ func run() error {
 	}
 	notices.SetStatusObserver(lifecycle.StatusChanged)
 	topics.OnTaskTopicOpen(lifecycle.TopicReopened)
-	services := []serviceWorker{worker, ag.orchestrator, ag.actions, inbox, runs, engine, chatPoller, workflows, lifecycle, &behavior.WorkerSweeper{Store: workerStore}, workerNotifier, &behavior.WorkerTaskSweeper{Store: taskStore}, clickUpDrafts, policyGates, alerts, retention}
+	services := []serviceWorker{worker, ag.orchestrator, ag.actions, inbox, runs, engine, chatPoller, workflows, lifecycle, &behavior.WorkerSweeper{Store: workerStore}, workerNotifier, quotaFollowUp, &behavior.WorkerTaskSweeper{Store: taskStore}, clickUpDrafts, policyGates, alerts, retention}
 	// Telegram updates arrive by webhook, or by long polling when the hub
 	// has no public URL (telegram_mode, see settings.TelegramPolling). Both
 	// paths end in the same handler.

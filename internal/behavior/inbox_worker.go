@@ -46,6 +46,9 @@ type InboxSettings struct {
 	// CommandTopic is the fixed topic name (telegram_command_topic) whose
 	// messages are handled exactly like General; empty: none.
 	CommandTopic string
+
+	QuotaRefreshAfter time.Duration
+	LLMDailyBudgetUSD float64
 }
 
 // InboxDeps are the worker's collaborators. Nil handlers default to
@@ -79,6 +82,10 @@ type InboxDeps struct {
 	Workers WorkerAdmin
 	// WorkerTelemetry adds telemetry to the /worker cards; nil shows "không rõ".
 	WorkerTelemetry WorkerTelemetryReader
+
+	Profiles      ProfileStore
+	QuotaUsage    QuotaUsageReader
+	QuotaRequests QuotaRequests
 	// LocalTasks backs /task (start a local task, registered repos). Nil
 	// answers "not available".
 	LocalTasks LocalTaskStarter
@@ -436,6 +443,8 @@ func (w *InboxWorker) command(ctx context.Context, u InboundUpdate, to ChatRef, 
 		return w.topicCommand(ctx, u, to)
 	case "/worker":
 		reply, err = w.workerCommand(hctx, u.WorkspaceID, args, actor)
+	case "/quota", "/usage":
+		reply, err = w.quotaCommand(hctx, u.WorkspaceID, to)
 	case "/task":
 		return w.taskCommand(ctx, u, to, args)
 	case "/plan":
@@ -470,6 +479,7 @@ func (w *InboxWorker) helpText(ctx context.Context, workspaceID string) string {
 	b.WriteString("\n/contacts [tìm kiếm]: danh bạ\n/alias <platform:id> <tên>: đặt tên")
 	b.WriteString("\n/status [WF-id]: trạng thái workflow\n/list: workflow đang hoạt động")
 	b.WriteString("\n/worker [enroll|list|revoke <tên>]: máy local làm việc")
+	b.WriteString("\n/quota: hạn mức Claude và chi phí API")
 	b.WriteString("\n/task [TASK-ID] <yêu cầu>: giao việc cho máy local\n/retry [WF-id]: thử lại việc của máy local")
 	b.WriteString("\n/plan [TASK-ID] <yêu cầu>: AI lập kế hoạch rồi làm từng bước")
 	b.WriteString("\n/comment <nội dung>: soạn bình luận ClickUp cho task của topic (xem trước rồi mới đăng)")
