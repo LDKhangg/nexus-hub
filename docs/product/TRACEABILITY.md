@@ -204,7 +204,7 @@ Update 2026-11-13: Phases 2, 3, 3d, 3c, 3e merged to main (6c9a0a6); CI 43394889
 | NFR-009 | Ít nhất hai worker tasks độc lập có thể thực thi đồng thời. | 8 | PENDING |  |
 | NFR-010 | Tối thiểu 100 workflow executions được lưu/truy vấn ổn định trong bài test MVP. | 12 | IN_PROGRESS | Phase 12 (feature/phase12, code 7c25c37, CI 45111228514; report reports/2026-11-23-phase12-report.md): load test 120 executions |
 | NFR-011 | UI không bị block bởi workflow dài. | 11 | PENDING |  |
-| NFR-012 | Có configurable resource quotas và backpressure. | 8, 12 | IN_PROGRESS | Phase 12 (feature/phase12, code 7c25c37, CI 45111228514; report reports/2026-11-23-phase12-report.md): 12a queue/workspace caps (multi-slot stays Phase 8) |
+| NFR-012 | Có configurable resource quotas và backpressure. | 8, 12 | IN_PROGRESS | Phase 12 (feature/phase12, code 7c25c37, CI 45111228514; report reports/2026-11-23-phase12-report.md): 12a queue/workspace caps (multi-slot stays Phase 8); GĐ2 P1 (feature/gd2-quota 65ea3cf, CI 46245229979, report reports/2026-11-29-gd2-quota-report.md): Claude subscription limits feed the lease block, `subscription_limit` stop, one budget notice per UTC day |
 | NFR-013 | HTTPS cho public endpoints. | 12 | IN_PROGRESS | Phase 12 (feature/phase12, code 7c25c37, CI 45111228514; report reports/2026-11-23-phase12-report.md): 12d HTTPS via Cloudflare tunnel documented, Gate C report |
 | NFR-014 | Authentication cho Admin UI. | 11 | PENDING |  |
 | NFR-015 | Webhook authenticity verification. | 1, 4 | IN_PROGRESS | Phase 1: ClickUp signature verification |
