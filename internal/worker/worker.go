@@ -52,12 +52,13 @@ type Worker struct {
 	Rand    func(n int64) int64
 	Log     *log.Logger
 
-	mu        sync.Mutex
-	counters  behavior.WorkerCounters
-	version   string
-	versionAt time.Time
-	active    string
-	rateLimit *RateLimitSnapshot
+	mu           sync.Mutex
+	counters     behavior.WorkerCounters
+	version      string
+	versionAt    time.Time
+	active       string
+	rateLimit    *RateLimitSnapshot
+	quotaProbeAt time.Time
 }
 
 // New wires a Worker with the real hub client, executor, git/gh, ClickUp
@@ -198,6 +199,14 @@ func (w *Worker) refreshQuota(ctx context.Context) {
 	if !ok {
 		return
 	}
+	now := w.now()
+	w.mu.Lock()
+	if now.Before(w.quotaProbeAt.Add(30 * time.Second)) {
+		w.mu.Unlock()
+		return
+	}
+	w.quotaProbeAt = now
+	w.mu.Unlock()
 	snapshot, err := prober.Probe(ctx)
 	if err != nil {
 		w.logf("worker: Claude quota probe failed")
@@ -213,6 +222,14 @@ func (w *Worker) setRateLimit(snapshot *RateLimitSnapshot) {
 	copy := *snapshot
 	copy.ObservedAt = w.now()
 	w.mu.Lock()
+	if w.rateLimit != nil {
+		if copy.Session == nil {
+			copy.Session = w.rateLimit.Session
+		}
+		if copy.Weekly == nil {
+			copy.Weekly = w.rateLimit.Weekly
+		}
+	}
 	w.rateLimit = &copy
 	w.mu.Unlock()
 }
