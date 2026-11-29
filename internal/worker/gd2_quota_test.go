@@ -49,6 +49,26 @@ func TestGD2ClaudeStreamBoundsAndCompatibility(t *testing.T) {
 	}
 }
 
+func TestGD2ClaudeStreamMergesWindowsAcrossEvents(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	s := newClaudeStream(func() time.Time { return now })
+	_, _ = s.Write([]byte(`{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.25}}}}` + "\n"))
+	now = now.Add(time.Minute)
+	_, _ = s.Write([]byte(`{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"seven_day":{"utilization":0.4}}}}` + "\n"))
+
+	var got ExecResult
+	s.apply(&got)
+	if got.RateLimit == nil || got.RateLimit.Session == nil || got.RateLimit.Session.LeftPct != 75 {
+		t.Fatalf("five-hour window was not retained: %+v", got.RateLimit)
+	}
+	if got.RateLimit.Weekly == nil || got.RateLimit.Weekly.LeftPct != 60 {
+		t.Fatalf("seven-day window missing: %+v", got.RateLimit)
+	}
+	if !got.RateLimit.ObservedAt.Equal(now) {
+		t.Fatalf("observed at %v, want latest event %v", got.RateLimit.ObservedAt, now)
+	}
+}
+
 func TestGD2RateLimitParsingEdgesAndNoUnifiedFallback(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
