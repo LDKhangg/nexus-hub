@@ -244,8 +244,8 @@ SELECT EXISTS (
       AND r.closed_at IS NULL
       AND r.requested_at > $2::timestamptz - interval '120 seconds'
       AND (
-          t.snapshot->>'claude_observed_at' IS NULL
-          OR r.requested_at > (t.snapshot->>'claude_observed_at')::timestamptz
+          t.snapshot->>'claude_seen_at' IS NULL
+          OR r.requested_at > (t.snapshot->>'claude_seen_at')::timestamptz
       )
 )::boolean
 `
@@ -1155,21 +1155,37 @@ func (q *Queries) UpdateWorkerJobProgress(ctx context.Context, arg UpdateWorkerJ
 
 const upsertWorkerTelemetry = `-- name: UpsertWorkerTelemetry :exec
 INSERT INTO public.worker_telemetry (device_id, workspace_id, snapshot, received_at)
-VALUES ($1, $2, $3, $4)
+VALUES (
+    $1, $2,
+    CASE
+        WHEN $3::jsonb ? 'claude_observed_at'
+        THEN ($3::jsonb - 'claude_seen_at') ||
+            jsonb_build_object('claude_seen_at', $4::timestamptz)
+        ELSE $3::jsonb - 'claude_seen_at'
+    END,
+    $4)
 ON CONFLICT (device_id) DO UPDATE
 SET snapshot = CASE
         WHEN NOT (EXCLUDED.snapshot ?| ARRAY[
             'claude_session_left_pct', 'claude_session_reset_at',
             'claude_weekly_left_pct', 'claude_weekly_reset_at',
             'claude_observed_at'
-        ]) THEN EXCLUDED.snapshot || jsonb_strip_nulls(jsonb_build_object(
+        ]) THEN (EXCLUDED.snapshot - 'claude_seen_at') || jsonb_strip_nulls(jsonb_build_object(
             'claude_session_left_pct', worker_telemetry.snapshot->'claude_session_left_pct',
             'claude_session_reset_at', worker_telemetry.snapshot->'claude_session_reset_at',
             'claude_weekly_left_pct', worker_telemetry.snapshot->'claude_weekly_left_pct',
             'claude_weekly_reset_at', worker_telemetry.snapshot->'claude_weekly_reset_at',
-            'claude_observed_at', worker_telemetry.snapshot->'claude_observed_at'
+            'claude_observed_at', worker_telemetry.snapshot->'claude_observed_at',
+            'claude_seen_at', worker_telemetry.snapshot->'claude_seen_at'
         ))
-        ELSE EXCLUDED.snapshot
+        ELSE (EXCLUDED.snapshot - 'claude_seen_at') || jsonb_strip_nulls(jsonb_build_object(
+            'claude_seen_at', CASE
+                WHEN EXCLUDED.snapshot->'claude_observed_at'
+                    IS DISTINCT FROM worker_telemetry.snapshot->'claude_observed_at'
+                THEN to_jsonb(EXCLUDED.received_at)
+                ELSE worker_telemetry.snapshot->'claude_seen_at'
+            END
+        ))
     END,
     received_at = EXCLUDED.received_at
 `

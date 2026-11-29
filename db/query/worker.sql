@@ -210,21 +210,37 @@ LIMIT sqlc.arg(row_limit);
 
 -- name: UpsertWorkerTelemetry :exec
 INSERT INTO public.worker_telemetry (device_id, workspace_id, snapshot, received_at)
-VALUES (sqlc.arg(device_id), sqlc.arg(workspace_id), sqlc.arg(snapshot), sqlc.arg(received_at))
+VALUES (
+    sqlc.arg(device_id), sqlc.arg(workspace_id),
+    CASE
+        WHEN sqlc.arg(snapshot)::jsonb ? 'claude_observed_at'
+        THEN (sqlc.arg(snapshot)::jsonb - 'claude_seen_at') ||
+            jsonb_build_object('claude_seen_at', sqlc.arg(received_at)::timestamptz)
+        ELSE sqlc.arg(snapshot)::jsonb - 'claude_seen_at'
+    END,
+    sqlc.arg(received_at))
 ON CONFLICT (device_id) DO UPDATE
 SET snapshot = CASE
         WHEN NOT (EXCLUDED.snapshot ?| ARRAY[
             'claude_session_left_pct', 'claude_session_reset_at',
             'claude_weekly_left_pct', 'claude_weekly_reset_at',
             'claude_observed_at'
-        ]) THEN EXCLUDED.snapshot || jsonb_strip_nulls(jsonb_build_object(
+        ]) THEN (EXCLUDED.snapshot - 'claude_seen_at') || jsonb_strip_nulls(jsonb_build_object(
             'claude_session_left_pct', worker_telemetry.snapshot->'claude_session_left_pct',
             'claude_session_reset_at', worker_telemetry.snapshot->'claude_session_reset_at',
             'claude_weekly_left_pct', worker_telemetry.snapshot->'claude_weekly_left_pct',
             'claude_weekly_reset_at', worker_telemetry.snapshot->'claude_weekly_reset_at',
-            'claude_observed_at', worker_telemetry.snapshot->'claude_observed_at'
+            'claude_observed_at', worker_telemetry.snapshot->'claude_observed_at',
+            'claude_seen_at', worker_telemetry.snapshot->'claude_seen_at'
         ))
-        ELSE EXCLUDED.snapshot
+        ELSE (EXCLUDED.snapshot - 'claude_seen_at') || jsonb_strip_nulls(jsonb_build_object(
+            'claude_seen_at', CASE
+                WHEN EXCLUDED.snapshot->'claude_observed_at'
+                    IS DISTINCT FROM worker_telemetry.snapshot->'claude_observed_at'
+                THEN to_jsonb(EXCLUDED.received_at)
+                ELSE worker_telemetry.snapshot->'claude_seen_at'
+            END
+        ))
     END,
     received_at = EXCLUDED.received_at;
 
@@ -311,7 +327,7 @@ SELECT EXISTS (
       AND r.closed_at IS NULL
       AND r.requested_at > sqlc.arg(now)::timestamptz - interval '120 seconds'
       AND (
-          t.snapshot->>'claude_observed_at' IS NULL
-          OR r.requested_at > (t.snapshot->>'claude_observed_at')::timestamptz
+          t.snapshot->>'claude_seen_at' IS NULL
+          OR r.requested_at > (t.snapshot->>'claude_seen_at')::timestamptz
       )
 )::boolean;

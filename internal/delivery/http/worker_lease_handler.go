@@ -109,6 +109,8 @@ func (h *WorkerHandler) recordTelemetry(ctx context.Context, device behavior.Wor
 	if t == nil {
 		return
 	}
+	// The hub owns this timestamp; never accept a worker-provided value.
+	t.ClaudeSeenAt = nil
 	if err := h.leases.RecordTelemetry(ctx, device, *t); err != nil && ctx.Err() == nil {
 		log.Print("worker: telemetry not stored")
 	}

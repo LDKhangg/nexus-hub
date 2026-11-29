@@ -291,6 +291,7 @@ type WorkerTelemetry struct {
 	ClaudeWeeklyLeftPct  *int64         `json:"claude_weekly_left_pct,omitempty"`
 	ClaudeWeeklyResetAt  *time.Time     `json:"claude_weekly_reset_at,omitempty"`
 	ClaudeObservedAt     *time.Time     `json:"claude_observed_at,omitempty"`
+	ClaudeSeenAt         *time.Time     `json:"claude_seen_at,omitempty"` // set only by the hub
 	Counters             WorkerCounters `json:"counters"`
 }
 
