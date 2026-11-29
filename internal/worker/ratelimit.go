@@ -93,6 +93,22 @@ func unixReset(seconds *int64) *time.Time {
 	return &reset
 }
 
+func mergeRateLimit(previous, latest *RateLimitSnapshot) *RateLimitSnapshot {
+	if latest == nil {
+		return previous
+	}
+	merged := *latest
+	if previous != nil {
+		if merged.Session == nil {
+			merged.Session = previous.Session
+		}
+		if merged.Weekly == nil {
+			merged.Weekly = previous.Weekly
+		}
+	}
+	return &merged
+}
+
 func (s *RateLimitSnapshot) rejected() bool {
 	return s != nil && ((s.Session != nil && s.Session.Rejected) || (s.Weekly != nil && s.Weekly.Rejected))
 }

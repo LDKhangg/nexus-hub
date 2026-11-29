@@ -191,7 +191,7 @@ func (s *claudeStream) consume() {
 			switch header.Type {
 			case "rate_limit_event":
 				if snapshot := parseRateLimitEvent(line, s.now()); snapshot != nil {
-					s.rateLimit = snapshot
+					s.rateLimit = mergeRateLimit(s.rateLimit, snapshot)
 				}
 			case "result":
 				s.result = append(s.result[:0], line...)

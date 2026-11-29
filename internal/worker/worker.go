@@ -222,15 +222,7 @@ func (w *Worker) setRateLimit(snapshot *RateLimitSnapshot) {
 	copy := *snapshot
 	copy.ObservedAt = w.now()
 	w.mu.Lock()
-	if w.rateLimit != nil {
-		if copy.Session == nil {
-			copy.Session = w.rateLimit.Session
-		}
-		if copy.Weekly == nil {
-			copy.Weekly = w.rateLimit.Weekly
-		}
-	}
-	w.rateLimit = &copy
+	w.rateLimit = mergeRateLimit(w.rateLimit, &copy)
 	w.mu.Unlock()
 }
 
