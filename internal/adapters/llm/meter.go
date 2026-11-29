@@ -17,6 +17,13 @@ type UsageLedger interface {
 	LLMCostForDay(ctx context.Context, workspaceID string, day time.Time) (float64, error)
 }
 
+// UsageLedgerReader reads aggregate usage without widening Meter's write and
+// budget dependency. storage.OpsStore implements both interfaces.
+type UsageLedgerReader interface {
+	UsageLedger
+	LLMUsageForRange(ctx context.Context, workspaceID string, fromDay, toDay time.Time) ([]domain.LLMUsageSummary, error)
+}
+
 // ledgerWriteTimeout bounds one ledger write. The write runs on a context
 // detached from the caller's, so a call that finished is still counted
 // when its caller was cancelled right after.

@@ -56,6 +56,27 @@ WHERE day = sqlc.arg(day)
 GROUP BY provider, model
 ORDER BY provider, model;
 
+-- name: ListLLMUsageForRange :many
+-- A workspace's token totals and estimated cost over an inclusive UTC date range.
+SELECT provider, model,
+       sum(input_tokens)::bigint AS input_tokens,
+       sum(output_tokens)::bigint AS output_tokens,
+       sum(cost_usd)::float8 AS cost_usd
+FROM public.llm_usage_daily
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND day BETWEEN sqlc.arg(from_day) AND sqlc.arg(to_day)
+GROUP BY provider, model
+ORDER BY provider, model;
+
+-- name: ClaimBudgetNotice :one
+WITH inserted AS (
+    INSERT INTO public.llm_budget_notices (workspace_id, day)
+    VALUES (sqlc.arg(workspace_id), sqlc.arg(day))
+    ON CONFLICT DO NOTHING
+    RETURNING workspace_id
+)
+SELECT EXISTS (SELECT 1 FROM inserted)::boolean AS claimed;
+
 -- name: OpsFailedExecutionReasons :many
 -- Executions that FAILED since a time, by reason code ('' when none),
 -- hub-wide or for one workspace.

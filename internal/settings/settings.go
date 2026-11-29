@@ -72,6 +72,7 @@ type Settings struct {
 	WorkerMinClaudeLeft             int64         // % of a Claude limit a worker needs left to take a job
 	WorkerMinDiskFree               int64         // bytes free under a worker's repos_dir to take a job
 	WorkerMaxRAMUsed                int64         // % RAM in use above which a worker takes no job
+	QuotaRefreshAfterSeconds        int64         // age after which a worker quota snapshot needs refresh
 	OrchestratorMinConfidence       float64       // Classify confidence below which the orchestrator asks
 	OrchestratorMaxRepair           int64         // repair attempts per orchestrator model call
 	OrchestratorMaxPlanIterations   int64         // plan calls per orchestrated execution
@@ -196,6 +197,7 @@ var specs = map[string]spec{
 	"worker_min_claude_left":              {kind: kInt, def: int64(10), min: 0, max: 100, set: func(s *Settings, v any) { s.WorkerMinClaudeLeft = v.(int64) }},
 	"worker_min_disk_free":                {kind: kInt, def: int64(5 << 30), min: 0, max: 1 << 44, set: func(s *Settings, v any) { s.WorkerMinDiskFree = v.(int64) }},
 	"worker_max_ram_used":                 {kind: kInt, def: int64(90), min: 1, max: 100, set: func(s *Settings, v any) { s.WorkerMaxRAMUsed = v.(int64) }},
+	"quota_refresh_after_seconds":         {kind: kInt, def: int64(600), min: 60, max: 86400, set: func(s *Settings, v any) { s.QuotaRefreshAfterSeconds = v.(int64) }},
 	"orchestrator_min_confidence":         {kind: kFloat, def: 0.6, min: 0.01, max: 1, set: func(s *Settings, v any) { s.OrchestratorMinConfidence = v.(float64) }},
 	"orchestrator_max_repair":             {kind: kInt, def: int64(2), min: 0, max: 5, set: func(s *Settings, v any) { s.OrchestratorMaxRepair = v.(int64) }},
 	"orchestrator_max_plan_iterations":    {kind: kInt, def: int64(3), min: 1, max: 10, set: func(s *Settings, v any) { s.OrchestratorMaxPlanIterations = v.(int64) }},

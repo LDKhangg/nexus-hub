@@ -27,14 +27,8 @@ func NewOpsStore(pool *pgxpool.Pool) (*OpsStore, error) {
 	return &OpsStore{q: sqlc.New(pool)}, nil
 }
 
-// LLMUsage is one provider and model's tokens and estimated cost of a day.
-type LLMUsage struct {
-	Provider     string
-	Model        string
-	InputTokens  int64
-	OutputTokens int64
-	CostUSD      float64
-}
+// LLMUsage is one provider and model's aggregate tokens and estimated cost.
+type LLMUsage = domain.LLMUsageSummary
 
 // OpsSnapshot is the operations view of the hub (or of one workspace).
 type OpsSnapshot struct {
@@ -128,6 +122,43 @@ func (s *OpsStore) LLMUsageForDay(ctx context.Context, workspaceID string, day t
 	}
 	return out, nil
 }
+
+// LLMUsageForRange lists a workspace's aggregate tokens and cost over an
+// inclusive UTC date range.
+func (s *OpsStore) LLMUsageForRange(ctx context.Context, workspaceID string, fromDay, toDay time.Time) ([]domain.LLMUsageSummary, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if utcDay(fromDay).Time.After(utcDay(toDay).Time) {
+		return nil, errors.New("llm usage range is reversed")
+	}
+	rows, err := s.q.ListLLMUsageForRange(ctx, sqlc.ListLLMUsageForRangeParams{
+		WorkspaceID: ws, FromDay: utcDay(fromDay), ToDay: utcDay(toDay),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.LLMUsageSummary, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, domain.LLMUsageSummary{
+			Provider: r.Provider, Model: r.Model, InputTokens: r.InputTokens,
+			OutputTokens: r.OutputTokens, CostUSD: r.CostUsd,
+		})
+	}
+	return out, nil
+}
+
+// ClaimBudgetNotice claims the one budget-exceeded notice for a UTC day.
+func (s *OpsStore) ClaimBudgetNotice(ctx context.Context, workspaceID string, day time.Time) (bool, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil {
+		return false, err
+	}
+	return s.q.ClaimBudgetNotice(ctx, sqlc.ClaimBudgetNoticeParams{WorkspaceID: ws, Day: utcDay(day)})
+}
+
+var _ behavior.BudgetNotices = (*OpsStore)(nil)
 
 // AddLLMUsage adds one call to the workspace's ledger row of its day.
 func (s *OpsStore) AddLLMUsage(ctx context.Context, r domain.LLMUsageRecord) error {

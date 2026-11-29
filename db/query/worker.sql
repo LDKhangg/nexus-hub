@@ -212,7 +212,21 @@ LIMIT sqlc.arg(row_limit);
 INSERT INTO public.worker_telemetry (device_id, workspace_id, snapshot, received_at)
 VALUES (sqlc.arg(device_id), sqlc.arg(workspace_id), sqlc.arg(snapshot), sqlc.arg(received_at))
 ON CONFLICT (device_id) DO UPDATE
-SET snapshot = EXCLUDED.snapshot, received_at = EXCLUDED.received_at;
+SET snapshot = CASE
+        WHEN NOT (EXCLUDED.snapshot ?| ARRAY[
+            'claude_session_left_pct', 'claude_session_reset_at',
+            'claude_weekly_left_pct', 'claude_weekly_reset_at',
+            'claude_observed_at'
+        ]) THEN EXCLUDED.snapshot || jsonb_strip_nulls(jsonb_build_object(
+            'claude_session_left_pct', worker_telemetry.snapshot->'claude_session_left_pct',
+            'claude_session_reset_at', worker_telemetry.snapshot->'claude_session_reset_at',
+            'claude_weekly_left_pct', worker_telemetry.snapshot->'claude_weekly_left_pct',
+            'claude_weekly_reset_at', worker_telemetry.snapshot->'claude_weekly_reset_at',
+            'claude_observed_at', worker_telemetry.snapshot->'claude_observed_at'
+        ))
+        ELSE EXCLUDED.snapshot
+    END,
+    received_at = EXCLUDED.received_at;
 
 -- name: GetWorkerTelemetry :one
 SELECT * FROM public.worker_telemetry
@@ -248,3 +262,56 @@ ON CONFLICT (device_id, hour) DO UPDATE SET
 -- name: PruneWorkerTelemetryHourly :execrows
 DELETE FROM public.worker_telemetry_hourly
 WHERE hour < sqlc.arg(before);
+
+-- name: OpenQuotaRequest :one
+WITH quota_lock AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock(hashtextextended(
+        'worker_quota:' || sqlc.arg(device_id)::uuid::text || ':' ||
+        sqlc.arg(integration_id)::uuid::text || ':' || sqlc.arg(chat_id)::bigint::text || ':' ||
+        sqlc.arg(thread_id)::bigint::text, 0))
+), existing AS MATERIALIZED (
+    SELECT r.id
+    FROM public.worker_quota_requests r, quota_lock
+    WHERE r.device_id = sqlc.arg(device_id)
+      AND r.integration_id = sqlc.arg(integration_id)
+      AND r.chat_id = sqlc.arg(chat_id)
+      AND r.thread_id = sqlc.arg(thread_id)
+      AND r.closed_at IS NULL
+      AND r.requested_at > now() - interval '120 seconds'
+    LIMIT 1
+), inserted AS (
+    INSERT INTO public.worker_quota_requests (
+        workspace_id, device_id, integration_id, chat_id, thread_id)
+    SELECT sqlc.arg(workspace_id), sqlc.arg(device_id), sqlc.arg(integration_id),
+           sqlc.arg(chat_id), sqlc.arg(thread_id)
+    FROM quota_lock
+    WHERE NOT EXISTS (SELECT 1 FROM existing)
+    RETURNING id
+)
+SELECT EXISTS (SELECT 1 FROM inserted)::boolean AS created;
+
+-- name: ListOpenQuotaRequests :many
+SELECT id, workspace_id, device_id, integration_id, chat_id, thread_id, requested_at
+FROM public.worker_quota_requests
+WHERE closed_at IS NULL
+ORDER BY requested_at, id;
+
+-- name: CloseQuotaRequest :exec
+UPDATE public.worker_quota_requests
+SET closed_at = now(),
+    outcome = CASE WHEN sqlc.arg(answered)::boolean THEN 'answered' ELSE 'expired' END
+WHERE id = sqlc.arg(id) AND closed_at IS NULL;
+
+-- name: DeviceHasRefreshableQuotaRequest :one
+SELECT EXISTS (
+    SELECT 1
+    FROM public.worker_quota_requests r
+    LEFT JOIN public.worker_telemetry t ON t.device_id = r.device_id
+    WHERE r.device_id = sqlc.arg(device_id)
+      AND r.closed_at IS NULL
+      AND r.requested_at > sqlc.arg(now)::timestamptz - interval '120 seconds'
+      AND (
+          t.snapshot->>'claude_observed_at' IS NULL
+          OR r.requested_at > (t.snapshot->>'claude_observed_at')::timestamptz
+      )
+)::boolean;

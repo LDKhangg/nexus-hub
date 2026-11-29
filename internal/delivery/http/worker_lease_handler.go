@@ -148,6 +148,19 @@ func (h *WorkerHandler) Poll(c echo.Context) error {
 	defer recheck.Stop()
 	for {
 		changed := h.leases.JobsChanged()
+		if quotas, ok := h.leases.(behavior.QuotaRequests); ok {
+			refresh, err := quotas.DeviceHasOpenQuotaRequest(ctx, device.ID, time.Now())
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return workerStoreError(c, err)
+			}
+			if refresh {
+				c.Response().Header().Set("X-Nexus-Quota-Refresh", "1")
+				return c.NoContent(http.StatusNoContent)
+			}
+		}
 		lease, found, err := h.leases.LeasePoll(ctx, device, started)
 		if err != nil {
 			if ctx.Err() != nil {

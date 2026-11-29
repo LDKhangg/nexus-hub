@@ -188,3 +188,12 @@ type LLMUsageRecord struct {
 	OutputTokens int64
 	CostUSD      float64
 }
+
+// LLMUsageSummary is a provider and model's aggregate token use and cost.
+type LLMUsageSummary struct {
+	Provider     string
+	Model        string
+	InputTokens  int64
+	OutputTokens int64
+	CostUSD      float64
+}

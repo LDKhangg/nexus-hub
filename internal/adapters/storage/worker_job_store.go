@@ -21,6 +21,7 @@ var (
 	_ behavior.WorkerJobs        = (*WorkerStore)(nil)
 	_ behavior.WorkerLeases      = (*WorkerStore)(nil)
 	_ behavior.WorkerMaintenance = (*WorkerStore)(nil)
+	_ behavior.QuotaRequests     = (*WorkerStore)(nil)
 )
 
 const (
