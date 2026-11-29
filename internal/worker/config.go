@@ -35,6 +35,7 @@ const (
 	DefaultMaxChangedLines  = 2000
 	DefaultRetentionDays    = 7
 	DefaultTestTimeoutMin   = 15
+	DefaultClaudeProbeModel = "haiku"
 	maxConfigBytes          = 64 << 10
 	maxTestCommandArgs      = 32
 	maxAllowedTools         = 64
@@ -148,6 +149,7 @@ type ExecutorPaths struct {
 // ClaudeConfig tunes `claude -p`.
 type ClaudeConfig struct {
 	Model        string   `yaml:"model"`
+	ProbeModel   string   `yaml:"probe_model"`
 	AllowedTools []string `yaml:"allowed_tools"`
 }
 
@@ -307,6 +309,12 @@ func (c *Config) normalize(home string) error {
 	}
 	if c.Claude.Model != "" && !modelRE.MatchString(c.Claude.Model) {
 		return bad("claude.model")
+	}
+	if c.Claude.ProbeModel == "" {
+		c.Claude.ProbeModel = DefaultClaudeProbeModel
+	}
+	if !modelRE.MatchString(c.Claude.ProbeModel) {
+		return bad("claude.probe_model")
 	}
 	if c.Opencode.Model != "" && !modelRE.MatchString(c.Opencode.Model) {
 		return bad("opencode.model")

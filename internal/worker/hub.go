@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/LDKhangg/nexus-hub/internal/behavior"
@@ -75,9 +76,10 @@ const MaxAckInstructionIDs = 64
 
 // HTTPHub talks to /worker/v1 with the device token.
 type HTTPHub struct {
-	base   string
-	token  string
-	client *http.Client
+	base         string
+	token        string
+	client       *http.Client
+	quotaRefresh atomic.Bool
 }
 
 // NewHTTPHub returns a client for base (already validated). Redirects are
@@ -126,12 +128,23 @@ func (h *HTTPHub) do(ctx context.Context, path string, body any, timeout time.Du
 		if out != nil && json.Unmarshal(data, out) != nil {
 			return resp.StatusCode, ErrRetry
 		}
+		h.recordQuotaRefresh(path, resp)
 		return resp.StatusCode, nil
 	case resp.StatusCode == http.StatusNoContent:
+		h.recordQuotaRefresh(path, resp)
 		return resp.StatusCode, nil
 	}
 	return resp.StatusCode, statusErr(resp.StatusCode)
 }
+
+func (h *HTTPHub) recordQuotaRefresh(path string, resp *http.Response) {
+	if path == "/worker/v1/poll" && resp.Header.Get("X-Nexus-Quota-Refresh") == "1" {
+		h.quotaRefresh.Store(true)
+	}
+}
+
+// TakeQuotaRefresh reports and clears the latest quota refresh signal.
+func (h *HTTPHub) TakeQuotaRefresh() bool { return h.quotaRefresh.Swap(false) }
 
 func statusErr(code int) error {
 	switch {

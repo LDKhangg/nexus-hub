@@ -290,6 +290,7 @@ type WorkerTelemetry struct {
 	ClaudeSessionResetAt *time.Time     `json:"claude_session_reset_at,omitempty"`
 	ClaudeWeeklyLeftPct  *int64         `json:"claude_weekly_left_pct,omitempty"`
 	ClaudeWeeklyResetAt  *time.Time     `json:"claude_weekly_reset_at,omitempty"`
+	ClaudeObservedAt     *time.Time     `json:"claude_observed_at,omitempty"`
 	Counters             WorkerCounters `json:"counters"`
 }
 
@@ -338,6 +339,9 @@ func (t WorkerTelemetry) Validate() error {
 		if r != nil && (r.Year() < 2000 || r.Year() > 3000) {
 			return bad("reset_at")
 		}
+	}
+	if t.ClaudeObservedAt != nil && t.ClaudeObservedAt.After(time.Now().Add(5*time.Minute)) {
+		return bad("claude_observed_at")
 	}
 	c := t.Counters
 	for _, v := range []int64{c.Jobs, c.Failures, c.ExecutorTokens, c.BusySeconds} {
