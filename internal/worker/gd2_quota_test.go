@@ -89,7 +89,7 @@ func TestGD2RateLimitParsingEdgesAndNoUnifiedFallback(t *testing.T) {
 func i64(v int64) *int64 { return &v }
 
 func TestGD2WorkerMergesQuotaAndTelemetryUsesWorkerClock(t *testing.T) {
-	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Minute)
 	oldReset := now.Add(time.Hour)
 	w := &Worker{Now: func() time.Time { return now }}
 	w.setRateLimit(&RateLimitSnapshot{Session: &WindowQuota{LeftPct: 30, ResetAt: &oldReset}, ObservedAt: now.Add(-time.Hour)})
