@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/LDKhangg/nexus-hub/internal/adapters/control/telegram"
+	"github.com/LDKhangg/nexus-hub/internal/adapters/llm"
 	"github.com/LDKhangg/nexus-hub/internal/adapters/netguard"
 	"github.com/LDKhangg/nexus-hub/internal/adapters/storage"
 	"github.com/LDKhangg/nexus-hub/internal/agent"
 	"github.com/LDKhangg/nexus-hub/internal/behavior"
 	"github.com/LDKhangg/nexus-hub/internal/config"
 	httpdelivery "github.com/LDKhangg/nexus-hub/internal/delivery/http"
+	"github.com/LDKhangg/nexus-hub/internal/domain"
 	"github.com/LDKhangg/nexus-hub/internal/metrics"
 	"github.com/LDKhangg/nexus-hub/internal/obs"
 	"github.com/LDKhangg/nexus-hub/internal/orchestrator"
@@ -254,6 +256,10 @@ func run() error {
 				return redactor.RedactSecrets(agent.CleanInput(text))
 			},
 			Timeout: s.AssistantTimeout, RatePerMinute: int(s.AssistantRatePerMinute),
+			EstimateUSD: func(model string, usage domain.Usage) float64 {
+				cost, _ := llm.EstimateCostUSD(model, usage)
+				return cost
+			},
 		}
 		telegramHandler.WithAssistant(assistant.Inbox)
 		telegramHandler.WithReplyTasks(behavior.ReplyTasks{Conversations: ag.conversations, Links: topics})

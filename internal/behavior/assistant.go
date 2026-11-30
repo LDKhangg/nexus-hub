@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,6 +122,8 @@ type Assistant struct {
 	// RatePerMinute is each chat's message budget per minute
 	// (assistant_rate_per_minute); it only stops runaway loops.
 	RatePerMinute int
+	// EstimateUSD returns estimated model cost. Nil records zero cost.
+	EstimateUSD func(model string, usage domain.Usage) float64
 
 	mu        sync.Mutex
 	calls     map[int64][]time.Time // per chat, the calls in the last minute
@@ -701,6 +704,11 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 		<-done
 	}
 	notice.Stop()
+	estUSD := 0.0
+	if a.EstimateUSD != nil {
+		estUSD = a.EstimateUSD(res.model, res.usage) + a.EstimateUSD(res.routerModel, res.routerUsage)
+		estUSD = math.Round(estUSD*1_000_000) / 1_000_000
+	}
 	slog.Info("assistant turn",
 		"route", res.route,
 		"model", res.model,
@@ -715,6 +723,7 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 		"router_cache_read_tokens", res.routerUsage.CacheRead,
 		"router_cache_write_tokens", res.routerUsage.CacheWrite,
 		"router_error", res.routerError,
+		"est_usd", estUSD,
 		"latency_ms", time.Since(started).Milliseconds(),
 	)
 	if ctx.Err() != nil {
