@@ -247,8 +247,10 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 		return toolJSON(map[string]any{"status": "already_started"})
 	}
 	explicitTask, explicitRepoName, _ := explicitTarget(tt.ownerText, repos)
-	explicit := inTopic || (rawTask != "" && strings.EqualFold(ref.ID, explicitTask)) ||
-		(repo != "" && strings.EqualFold(repo, explicitRepoName))
+	taskOK := rawTask == "" || (inTopic && strings.EqualFold(ref.ID, topicRef.ID)) ||
+		strings.EqualFold(ref.ID, explicitTask)
+	repoOK := repo == "" || inTopic || strings.EqualFold(repo, explicitRepoName)
+	explicit := taskOK && repoOK
 	if !explicit {
 		tt.proposed[toolStartTaskName] = true
 		target := ref.ID
@@ -325,6 +327,9 @@ func explicitTarget(text string, repos []string) (taskRef, repo string, ok bool)
 }
 
 func explicitClickUpID(token string) bool {
+	if len(token) < 6 {
+		return false
+	}
 	var hasLetter, hasDigit bool
 	for _, r := range token {
 		hasLetter = hasLetter || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'
