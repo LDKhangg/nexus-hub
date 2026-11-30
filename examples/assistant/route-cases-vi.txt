@@ -61,7 +61,7 @@ start_work|none|lam task FC-6583 di, them unit test cho phan auth
 start_work|task|fix cai bug trong task nay di
 start_work|none|implement endpoint /health cho repo nexus-hub
 start_work|none|sua giup a cai loi build hom qua
-start_work|task|lam di
+escalate|task|lam di
 start_work|none|refactor phan retry trong nexus-hub cho gon
 
 # Replies to the hub's own offer
