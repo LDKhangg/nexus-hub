@@ -278,17 +278,32 @@ func (w *InboxWorker) handleWorkflowRequest(ctx context.Context, u InboundUpdate
 }
 
 func (w *InboxWorker) activeBoundWorkflows(ctx context.Context, ws string, conversationID int64) []workflow.ExecutionDetail {
+	items, _ := w.boundWorkflows(ctx, ws, conversationID, false)
+	return items
+}
+
+func (w *InboxWorker) activeBoundWorkflowsChecked(ctx context.Context, ws string, conversationID int64) ([]workflow.ExecutionDetail, error) {
+	return w.boundWorkflows(ctx, ws, conversationID, true)
+}
+
+func (w *InboxWorker) boundWorkflows(ctx context.Context, ws string, conversationID int64, failOnRead bool) ([]workflow.ExecutionDetail, error) {
 	if w.d.Conversations == nil || conversationID <= 0 || w.workflowReader() == nil {
-		return nil
+		return nil, nil
 	}
 	ids, err := w.d.Conversations.ListBoundWorkflows(ctx, ws, conversationID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	items := make([]workflow.ExecutionDetail, 0, len(ids))
 	for _, id := range ids {
 		d, err := w.workflowReader().GetExecutionDetail(ctx, ws, id)
-		if err == nil && !d.State.IsTerminal() {
+		if err != nil {
+			if failOnRead {
+				return nil, err
+			}
+			continue
+		}
+		if !d.State.IsTerminal() {
 			items = append(items, d)
 		}
 	}
@@ -296,7 +311,7 @@ func (w *InboxWorker) activeBoundWorkflows(ctx context.Context, ws string, conve
 	if len(items) > 5 {
 		items = items[:5]
 	}
-	return items
+	return items, nil
 }
 
 func (w *InboxWorker) clarifyWorkflowTarget(ctx context.Context, u InboundUpdate, to ChatRef, kind, text string) outcome {

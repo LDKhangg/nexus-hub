@@ -284,6 +284,11 @@ How to answer:
 - Plain text only: Telegram shows no Markdown formatting here. Use short paragraphs and simple "-" lists; code may be written as plain lines.
 - Earlier messages of this chat may be included for context. The hub keeps recent exchanges in memory and may restore a compact sanitized summary after restart.
 
+Casual input and recent state:
+- The owner often writes casual Vietnamese without diacritics, with typos, mixed English, slang and short forms: ko/k = không, dc/đc = được, r = rồi, e = em, a = anh, ntn = như thế nào, hnay = hôm nay. Read it as the well-formed message. Never ask the owner to rephrase it as a command or syntax.
+- Use "[Recent state]" to resolve references such as "cái đó", "hồi nãy", "task đó", "PR kia", and "làm tiếp". With one clear candidate, act on it. With two or more matching candidates, ask one short question that names each WF-n and title. With none, ask what the owner means.
+- Do not ask when the target is clear.
+
 Hub tools:
 - When the answer needs hub data (contacts, behavior runs and their traces, report preferences and templates, workflow executions, their history and the job queue), call the tools and answer from their results. Never invent IDs, names, states or numbers; if a tool fails or finds nothing, say so.
 - Tools that change something (contact_alias, report_style, workflow_cancel, workflow_resume, workflow_retry) never act by themselves: they send the owner a confirmation message with "Làm"/"Huỷ" buttons, and only the owner's tap runs the change. After proposing one, tell the owner to confirm with the buttons; never say the change is done. Propose a change only when the owner asks for it.
@@ -395,15 +400,20 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 	if job.replyContext != "" {
 		ownerText = job.replyContext + "\n" + ownerText
 	}
+	card, cardErr := w.buildRecentCard(ctx, job.u, conversation.ID, prior)
+	if cardErr != nil {
+		slog.Warn("assistant card failed")
+		card = recentCard{}
+	}
 	// Pick the model. /deep runs on the deep model without the router. A
-	// turn with a resolved workflow target, a provider without native
-	// structured output (the CLI providers) or an unset fast model skips the
+	// provider without native structured output (the CLI providers) or an
+	// unset fast model skips the
 	// router and keeps today's path on assistant_model. Otherwise the router
 	// answers simple messages itself or escalates; any router failure falls
 	// back to assistant_model (fail upward, never a fast answer). A turn in
-	// a topic with the topic subject as context skips the router like a
-	// resolved workflow target. A reply
-	// to a question the assistant just asked skips the router too, so a
+	// Topics and workflow-targeted turns include their resolved context and
+	// still run the router. A reply to a question the assistant just asked
+	// skips the router, so a
 	// short "ok" to an offer reaches the tools on assistant_model.
 	model, route := res.model, res.route
 	var (
@@ -413,11 +423,15 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		routerErr   string
 		answered    bool
 	)
-	if job.tier != assistantTierDeep && job.workflowID <= 0 && job.topicContext == "" && job.replyContext == "" && a.FastModel != "" {
+	if job.tier != assistantTierDeep && job.replyContext == "" && a.FastModel != "" {
 		if jp, ok := p.(domain.JSONProvider); ok && lastAssistantAsked(prior) {
 			route = routeWorkFollowup
 		} else if ok {
-			d, usage, rerr := a.route(ctx, jp, prior, ownerText)
+			routerText := ownerText
+			if line := card.Line(); line != "" {
+				routerText = "[Recent state] " + line + "\n" + ownerText
+			}
+			d, usage, rerr := a.route(ctx, jp, prior, routerText)
 			routerUsage, routerSteps, routerRan = usage, 1, true
 			switch {
 			case rerr != nil:
@@ -435,6 +449,9 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		}
 	}
 	if !answered {
+		if text := card.Text(); text != "" {
+			ownerText = text + "\n" + ownerText
+		}
 		if tc, ok := p.(domain.ToolCallingProvider); ok {
 			res, err = w.toolLoop(ctx, tc, job, prior, ownerText, model)
 		} else {

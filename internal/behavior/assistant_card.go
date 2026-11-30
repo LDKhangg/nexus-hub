@@ -1,0 +1,189 @@
+package behavior
+
+import (
+	"context"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/LDKhangg/nexus-hub/internal/domain"
+	"github.com/LDKhangg/nexus-hub/internal/workflow"
+)
+
+const (
+	recentCardTextBytes  = 6000
+	recentCardLineBytes  = 400
+	recentCardTitleRunes = 60
+)
+
+var (
+	recentWorkflowRefRe = regexp.MustCompile(`(?i)^WF-([0-9]+)$`)
+	recentPRRefRe       = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]{0,38}/)?([A-Za-z0-9][A-Za-z0-9._-]{0,99})#([1-9][0-9]{0,9})$`)
+)
+
+type cardWorkflow struct {
+	Ref   string
+	Title string
+	State string
+}
+
+type recentCard struct {
+	Workflows []cardWorkflow
+	LastRef   string
+	TopicTask string
+}
+
+func (w *InboxWorker) buildRecentCard(ctx context.Context, u InboundUpdate, conversationID int64, prior []domain.Message) (recentCard, error) {
+	items, err := w.activeBoundWorkflowsChecked(ctx, u.WorkspaceID, conversationID)
+	if err != nil {
+		return recentCard{}, err
+	}
+	c := recentCard{Workflows: make([]cardWorkflow, 0, len(items))}
+	for _, item := range items {
+		c.Workflows = append(c.Workflows, cardWorkflow{
+			Ref:   workflow.FormatRef(item.ID),
+			Title: recentCardTitle(item.BehaviorName),
+			State: string(item.State),
+		})
+	}
+	if ref, ok := newestRecentRef(prior); ok {
+		c.LastRef = ref
+	} else if len(c.Workflows) > 0 {
+		c.LastRef = c.Workflows[0].Ref
+	}
+	if ref, ok, err := w.topicTaskRefChecked(ctx, u); err != nil {
+		return recentCard{}, err
+	} else if ok {
+		c.TopicTask = ref.ID
+	}
+	return c, nil
+}
+
+func (c recentCard) Text() string {
+	if c.empty() {
+		return ""
+	}
+	lines := []string{"[Recent state]"}
+	if len(c.Workflows) > 0 {
+		lines = append(lines, "Open workflows:")
+		for _, item := range c.Workflows {
+			lines = append(lines, "- "+item.text())
+		}
+	}
+	if c.LastRef != "" {
+		lines = append(lines, "Last reference: "+c.LastRef)
+	}
+	if c.TopicTask != "" {
+		lines = append(lines, "Topic task: "+c.TopicTask)
+	}
+	return joinRecentCardLines(lines, recentCardTextBytes)
+}
+
+func (c recentCard) Line() string {
+	if c.empty() {
+		return ""
+	}
+	tail := make([]string, 0, 2)
+	if c.LastRef != "" {
+		tail = append(tail, "last: "+c.LastRef)
+	}
+	if c.TopicTask != "" {
+		tail = append(tail, "topic task: "+c.TopicTask)
+	}
+	parts := append([]string(nil), tail...)
+	if len(c.Workflows) > 0 {
+		open := make([]string, 0, len(c.Workflows))
+		for _, item := range c.Workflows {
+			candidate := append([]string{"open: " + strings.Join(append(open, item.text()), ", ")}, tail...)
+			if len(strings.Join(candidate, "; ")) > recentCardLineBytes {
+				break
+			}
+			open = append(open, item.text())
+			parts = candidate
+		}
+	}
+	return truncateAssistantBytes(strings.Join(parts, "; "), recentCardLineBytes)
+}
+
+func (c recentCard) empty() bool {
+	return len(c.Workflows) == 0 && c.LastRef == "" && c.TopicTask == ""
+}
+
+func (w cardWorkflow) text() string {
+	s := w.Ref
+	if w.Title != "" {
+		s += " " + w.Title
+	}
+	if w.State != "" {
+		s += " (" + w.State + ")"
+	}
+	return s
+}
+
+func recentCardTitle(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return capRunes(strings.Join(strings.Fields(s), " "), recentCardTitleRunes)
+}
+
+func joinRecentCardLines(lines []string, limit int) string {
+	var b strings.Builder
+	for _, line := range lines {
+		extra := len(line)
+		if b.Len() > 0 {
+			extra++
+		}
+		if b.Len()+extra > limit {
+			break
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+func newestRecentRef(prior []domain.Message) (string, bool) {
+	for i := len(prior) - 1; i >= 0; i-- {
+		if prior[i].Role != domain.UserRole || strings.HasPrefix(prior[i].Text, "[Hub note:") {
+			continue
+		}
+		fields := strings.Fields(prior[i].Text)
+		for j := len(fields) - 1; j >= 0; j-- {
+			if ref, ok := recentRefToken(fields[j]); ok {
+				return ref, true
+			}
+		}
+	}
+	return "", false
+}
+
+func recentRefToken(token string) (string, bool) {
+	token = strings.Trim(token, "\"'`()[]{}<>,.!?:;")
+	if m := recentWorkflowRefRe.FindStringSubmatch(token); m != nil {
+		id, err := strconv.ParseInt(m[1], 10, 64)
+		if err == nil && id > 0 {
+			return workflow.FormatRef(id), true
+		}
+	}
+	if refs := ExtractPRRefs(token); len(refs) > 0 {
+		return refs[len(refs)-1].String(), true
+	}
+	if m := recentPRRefRe.FindStringSubmatch(token); m != nil {
+		return m[1] + m[2] + "#" + m[3], true
+	}
+	if !strings.ContainsFunc(token, unicode.IsDigit) {
+		return "", false
+	}
+	if ref, ok := ParseTaskRefTeam(token); ok {
+		return ref.ID, true
+	}
+	return "", false
+}
