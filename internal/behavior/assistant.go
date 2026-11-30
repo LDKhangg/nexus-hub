@@ -431,11 +431,14 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 			if line := card.Line(); line != "" {
 				routerText = "[Recent state] " + line + "\n" + ownerText
 			}
-			d, usage, rerr := a.route(ctx, jp, prior, routerText)
+			d, usage, rerr := a.route(ctx, jp, prior, routerText, len(card.Workflows))
 			routerUsage, routerSteps, routerRan = usage, 1, true
 			switch {
 			case rerr != nil:
 				route, routerErr = routeWorkFallback, routerErrorCode(rerr)
+			case d.intent == routeClarify:
+				res = assistantTurnResult{text: d.reply, model: a.FastModel, usage: usage}
+				route, answered, routerRan = routeClarify, true, false
 			case d.route == routeAnswer:
 				// The fast call is the final answer: its usage is the
 				// turn's, not a separate router line.
@@ -443,6 +446,9 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 				route, answered, routerRan = routeAnswer, true, false
 			case d.route == routeDeep:
 				model, route = a.deepModel(), routeDeep
+			case d.intent == routeStartWork:
+				route = routeStartWork
+				ownerText = "[Hub hint] The owner asks for work to be started; use start_task if the target is clear.\n" + ownerText
 			default:
 				route = routeWork
 			}

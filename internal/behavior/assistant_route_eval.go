@@ -33,9 +33,9 @@ func EvaluateRouteWithCard(ctx context.Context, p domain.JSONProvider, fastModel
 	if card != "" {
 		text = "[Recent state] " + card + "\n" + text
 	}
-	d, usage, err := a.route(ctx, p, history, text)
+	d, usage, err := a.route(ctx, p, history, text, RouteEvalCardCandidates(card))
 	if err != nil {
-		return RouteEvalResult{Route: routeWorkFallback, Tier: "work", RouterError: routerErrorCode(err), Usage: usage}
+		return RouteEvalResult{Route: routeWorkFallback, Tier: "work", Intent: routeWork, RouterError: routerErrorCode(err), Usage: usage}
 	}
 	tier := "none"
 	switch d.route {
@@ -44,7 +44,16 @@ func EvaluateRouteWithCard(ctx context.Context, p domain.JSONProvider, fastModel
 	case routeDeep:
 		tier = "deep"
 	}
-	return RouteEvalResult{Route: d.route, Tier: tier, Usage: usage}
+	return RouteEvalResult{Route: d.route, Tier: tier, Intent: d.intent, Usage: usage}
+}
+
+// RouteEvalCardCandidates returns the number of same-kind clarification
+// candidates represented by a synthetic route-eval kind or card.
+func RouteEvalCardCandidates(kind string) int {
+	if kind == "wf2" || kind == RouteEvalCard("wf2") {
+		return 2
+	}
+	return 0
 }
 
 // RouteEvalCard returns the short synthetic recent-state card for kind.
@@ -54,6 +63,8 @@ func RouteEvalCard(kind string) string {
 		return "topic task: 86c1x2"
 	case "wf1":
 		return "open: WF-21 Fix login timeout (running); last: WF-21"
+	case "offer":
+		return RouteEvalCard("wf1")
 	case "wf2":
 		return "open: WF-21 Fix login timeout (running), WF-22 Review payment PR (running); last: WF-22"
 	case "pr":
@@ -66,7 +77,7 @@ func RouteEvalCard(kind string) string {
 // RouteEvalHistory returns a small synthetic history for the route check:
 // "general" is a finished greeting exchange of the General conversation;
 // "task" is an exchange about one task, as a task topic would hold;
-// "wf1", "wf2", and "pr" are exchanges about recent workspace items.
+// "wf1", "wf2", "offer", and "pr" are exchanges about recent workspace items.
 func RouteEvalHistory(kind string) ([]domain.Message, bool) {
 	switch kind {
 	case "", "none":
@@ -85,6 +96,11 @@ func RouteEvalHistory(kind string) ([]domain.Message, bool) {
 		return []domain.Message{
 			{Role: domain.UserRole, Text: "WF-21 Fix login timeout đang chạy sao rồi?"},
 			{Role: domain.AIRole, Text: "WF-21 Fix login timeout vẫn đang chạy."},
+		}, true
+	case "offer":
+		return []domain.Message{
+			{Role: domain.UserRole, Text: "WF-21 Fix login timeout sao rồi?"},
+			{Role: domain.AIRole, Text: "WF-21 Fix login timeout bị lỗi ở bước test. Anh muốn em retry không?"},
 		}, true
 	case "wf2":
 		return []domain.Message{
