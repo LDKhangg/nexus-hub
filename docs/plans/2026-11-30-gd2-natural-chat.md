@@ -70,8 +70,9 @@ The VPS journal (kept since 2026-11-27) has no `assistant turn` lines: the owner
 ## 3. Interface decisions
 
 - `behavior`: `type recentCard struct { Workflows []cardWorkflow; LastRef string; TopicTask string }`, `func (w *InboxWorker) buildRecentCard(ctx context.Context, u InboundUpdate, conversationID int64, prior []domain.Message) (recentCard, error)`, `func (c recentCard) Text() string` (full, for work/deep), `func (c recentCard) Line() string` (one line, for the router). New file `internal/behavior/assistant_card.go`.
-- Router: `routerDecision` gains `intent string`; schema field `intent` enum as REQ-6, required. `EvaluateRoute` gains a `card string` parameter and `RouteEvalResult` gains `Intent string`.
-- `RouteEvalHistory(kind string) ([]domain.Message, string, bool)`: history plus card line.
+- Router: `routerDecision` gains `intent string`; schema field `intent` enum as REQ-6, required. `RouteEvalResult` gains `Intent string`.
+- Existing `EvaluateRoute` and `RouteEvalHistory` keep their signatures (tests use them). New: `EvaluateRouteWithCard(ctx, p domain.JSONProvider, fastModel string, history []domain.Message, card, text string) RouteEvalResult` and `RouteEvalCard(kind string) string`.
+- The router's input for a turn with a card is `"[Recent state] " + card.Line() + "\n" + ownerText`; route-eval builds the same string, so eval and live turns see the same input.
 - Explicit-target check: `func explicitTarget(text string, repos []string) (taskRef string, repo string, ok bool)` in `orchestrated_task.go`.
 - Approval: `ApprovalAssistantAction` with `Action: "assistant_start_work"`, payload `{request, task, repo}`; handled in `assistantCallback`, calling `startPlan`.
 
