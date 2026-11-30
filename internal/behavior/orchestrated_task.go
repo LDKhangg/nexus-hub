@@ -199,6 +199,10 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	if err != nil || request == "" {
 		return toolErr(errToolArgs)
 	}
+	request = sanitizeWorkflowInstruction(request)
+	if request == "" {
+		return toolJSON(map[string]any{"status": planStatusUsage})
+	}
 	rawTask, err := args.str("task")
 	if err != nil {
 		return toolErr(errToolArgs)
@@ -240,6 +244,14 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	if ref.ID == "" && repo == "" {
 		return toolJSON(map[string]any{"status": "task_required"})
 	}
+	resolvedRef := ref
+	if ref.ID != "" {
+		canonical, err := w.resolveTask(ctx, tt.u.WorkspaceID, ref)
+		if err != nil {
+			return toolJSON(map[string]any{"status": planStatusTaskUnreadable})
+		}
+		resolvedRef = TaskRef{ID: canonical}
+	}
 	if tt.proposed == nil {
 		tt.proposed = make(map[string]bool)
 	}
@@ -259,7 +271,7 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 		}
 		text := "Em hiểu: " + assistantStartRequestLine(request) + " — " + target
 		out := w.proposeAssistantAction(ctx, tt.u, tt.to, assistantStartWorkAction, assistantPayload{
-			Request: request, Task: rawTask, Repo: repo,
+			Request: request, Task: resolvedRef.ID, Repo: repo,
 		}, text)
 		if out.code != "assistant_"+assistantStartWorkAction && out.code != "assistant_message_not_saved" {
 			return toolJSON(map[string]any{"status": planStatusFailed})
@@ -270,7 +282,7 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	if err != nil || conversation.ID <= 0 {
 		return toolJSON(map[string]any{"status": planStatusFailed})
 	}
-	exec, status := w.startPlan(ctx, tt.u, ref, repo, request, conversation.ID)
+	exec, status := w.startPlan(ctx, tt.u, resolvedRef, repo, request, conversation.ID)
 	if status != "" {
 		return toolJSON(map[string]any{"status": status})
 	}
