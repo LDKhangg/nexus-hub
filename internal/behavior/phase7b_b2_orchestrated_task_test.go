@@ -557,24 +557,26 @@ func TestB2StartTask_StartsInTopicAndOncePerTurn(t *testing.T) {
 	}
 }
 
-// B2-T3 (REQ-11): outside a topic without a task: task_required; a task argument (id, custom id, link) works; a malformed one is a tool error.
+// B2-T3 (REQ-11): outside a topic without a task: task_required; a model-only
+// task is proposed for confirmation; a malformed one is a tool error.
 func TestB2StartTask_TaskRequiredAndTaskArgument(t *testing.T) {
 	e := newB2Env()
+	e.w.d.Approvals = newP4Approvals()
 	m, text, isErr := e.startTool(e.turn(0), map[string]any{"request": "do it"})
 	if isErr || m["status"] != "task_required" || e.st.callCount() != 0 {
 		t.Fatalf("no task: %q calls %d", text, e.st.callCount())
 	}
 	m, text, isErr = e.startTool(e.turn(0), map[string]any{"request": "do it", "task": "FC-6583"})
-	if isErr || m["status"] != "started" {
+	if isErr || m["status"] != "proposed" || e.st.callCount() != 0 {
 		t.Fatalf("custom id: %q", text)
 	}
-	if r := e.st.started(); len(r) != 1 || r[0].ClickUpTaskID != "86resolved" || r[0].TaskRef != "FC-6583" {
-		t.Fatalf("custom id request: %+v", r)
+	if got := e.m.last(t); len(got.Buttons) != 1 || got.Buttons[0][0].Text != "Làm" || got.Buttons[0][1].Text != "Huỷ" {
+		t.Fatalf("custom id proposal: %+v", got)
 	}
 	e2 := newB2Env()
-	e2.startTool(e2.turn(0), map[string]any{"request": "do it", "task": "https://app.clickup.com/t/9008218621/86link"})
-	if r := e2.st.started(); len(r) != 1 || r[0].ClickUpTaskID != "86link" {
-		t.Fatalf("link: %+v", r)
+	e2.w.d.Approvals = newP4Approvals()
+	if m, _, _ := e2.startTool(e2.turn(0), map[string]any{"request": "do it", "task": "https://app.clickup.com/t/9008218621/86link"}); m["status"] != "proposed" || e2.st.callCount() != 0 {
+		t.Fatalf("link: %v calls %d", m, e2.st.callCount())
 	}
 	for _, bad := range []string{"https://evil.example/t/1/86abc", "FC 1", "../x", "FC-1?x=y"} {
 		e3 := newB2Env()
@@ -632,6 +634,11 @@ func TestB2StartTask_StatusCodes(t *testing.T) {
 	e2.links.resolveErr = errors.New("boom")
 	if m, text, _ := e2.startTool(e2.turn(0), map[string]any{"request": "do it", "task": "FC-1"}); m["status"] != "task_unreadable" || strings.Contains(text, "boom") {
 		t.Fatalf("unreadable: %q", text)
+	}
+	e2b := newB2Env()
+	e2b.w.d.Approvals = newP4Approvals()
+	if m, _, _ := e2b.startTool(e2b.turn(0), map[string]any{"request": "do it", "task": "FC-1"}); m["status"] != "proposed" || e2b.st.callCount() != 0 {
+		t.Fatalf("inferred target: %v calls %d", m, e2b.st.callCount())
 	}
 	e3 := newB2Env()
 	e3.st.err = ErrNotAvailable

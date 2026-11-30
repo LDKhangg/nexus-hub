@@ -85,7 +85,7 @@ func TestPhase6aFix1_FollowupKeepsOtherLabels(t *testing.T) {
 	m := &p6aModel{}
 	e := p6aEnv(m)
 	p6aSeed(e, "q", asked)
-	if res, _ := e.w.converse(ctx, p6aJob("ok", 101, "")); res.route != routeSkip || res.model != p6aWork {
+	if res, _ := e.w.converse(ctx, p6aJob("ok", 101, "")); res.route != routeWorkFollowup || res.model != p6aWork {
 		t.Fatalf("workflow: route=%q model=%q", res.route, res.model)
 	}
 	if res, _ := e.w.converse(ctx, p6aJob("ok", 0, assistantTierDeep)); res.route != routeDeep || res.model != p6aDeep {
