@@ -18,8 +18,9 @@ const (
 )
 
 var (
-	recentWorkflowRefRe = regexp.MustCompile(`(?i)^WF-([0-9]+)$`)
+	recentWorkflowRefRe = regexp.MustCompile(`(?i)^WF-?([0-9]+)$`)
 	recentPRRefRe       = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]{0,38}/)?([A-Za-z0-9][A-Za-z0-9._-]{0,99})#([1-9][0-9]{0,9})$`)
+	recentCustomTaskRe  = regexp.MustCompile(`^[A-Za-z]+-[0-9]+$`)
 )
 
 type cardWorkflow struct {
@@ -41,9 +42,14 @@ func (w *InboxWorker) buildRecentCard(ctx context.Context, u InboundUpdate, conv
 	}
 	c := recentCard{Workflows: make([]cardWorkflow, 0, len(items))}
 	for _, item := range items {
+		title := ""
+		instructions, readErr := w.d.Conversations.ListInstructions(ctx, u.WorkspaceID, item.ID)
+		if readErr == nil {
+			title = recentWorkflowTitle(item, instructions)
+		}
 		c.Workflows = append(c.Workflows, cardWorkflow{
 			Ref:   workflow.FormatRef(item.ID),
-			Title: recentCardTitle(item.BehaviorName),
+			Title: title,
 			State: string(item.State),
 		})
 	}
@@ -132,6 +138,37 @@ func recentCardTitle(s string) string {
 	return capRunes(strings.Join(strings.Fields(s), " "), recentCardTitleRunes)
 }
 
+func recentWorkflowTitle(item workflow.ExecutionDetail, instructions []workflow.Instruction) string {
+	parts := make([]string, 0, 2)
+	if subject := recentCardSubject(item.References.Subject); subject != "" {
+		parts = append(parts, subject)
+	}
+	if len(instructions) > 0 {
+		first := instructions[0]
+		for _, instruction := range instructions[1:] {
+			if instruction.Version < first.Version {
+				first = instruction
+			}
+		}
+		parts = append(parts, first.Text)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, item.BehaviorName)
+	}
+	return recentCardTitle(strings.Join(parts, " · "))
+}
+
+func recentCardSubject(subject string) string {
+	subject = strings.TrimSpace(subject)
+	if id, ok := strings.CutPrefix(subject, SubjectTaskPrefix); ok && taskIDRe.MatchString(id) {
+		return id
+	}
+	if ref, ok := recentPRRef(strings.TrimPrefix(subject, "github:pr:")); ok {
+		return ref
+	}
+	return ""
+}
+
 func joinRecentCardLines(lines []string, limit int) string {
 	var b strings.Builder
 	for _, line := range lines {
@@ -157,6 +194,11 @@ func newestRecentRef(prior []domain.Message) (string, bool) {
 		}
 		fields := strings.Fields(prior[i].Text)
 		for j := len(fields) - 1; j >= 0; j-- {
+			if j > 0 && strings.EqualFold(trimRecentToken(fields[j-1]), "wf") {
+				if id, err := strconv.ParseInt(trimRecentToken(fields[j]), 10, 64); err == nil && id > 0 {
+					return workflow.FormatRef(id), true
+				}
+			}
 			if ref, ok := recentRefToken(fields[j]); ok {
 				return ref, true
 			}
@@ -166,24 +208,50 @@ func newestRecentRef(prior []domain.Message) (string, bool) {
 }
 
 func recentRefToken(token string) (string, bool) {
-	token = strings.Trim(token, "\"'`()[]{}<>,.!?:;")
+	token = trimRecentToken(token)
 	if m := recentWorkflowRefRe.FindStringSubmatch(token); m != nil {
 		id, err := strconv.ParseInt(m[1], 10, 64)
 		if err == nil && id > 0 {
 			return workflow.FormatRef(id), true
 		}
 	}
-	if refs := ExtractPRRefs(token); len(refs) > 0 {
-		return refs[len(refs)-1].String(), true
+	if ref, ok := recentPRRef(token); ok {
+		return ref, true
 	}
-	if m := recentPRRefRe.FindStringSubmatch(token); m != nil {
-		return m[1] + m[2] + "#" + m[3], true
+	if ref, ok := ParseTaskRefTeam(token); ok && strings.Contains(token, "://") {
+		return ref.ID, true
 	}
-	if !strings.ContainsFunc(token, unicode.IsDigit) {
+	if !recentCustomTaskRe.MatchString(token) && !recentClickUpID(token) {
 		return "", false
 	}
 	if ref, ok := ParseTaskRefTeam(token); ok {
 		return ref.ID, true
 	}
 	return "", false
+}
+
+func trimRecentToken(token string) string {
+	return strings.Trim(token, "\"'`()[]{}<>,.!?:;")
+}
+
+func recentPRRef(token string) (string, bool) {
+	if refs := ExtractPRRefs(token); len(refs) > 0 {
+		return refs[len(refs)-1].String(), true
+	}
+	if m := recentPRRefRe.FindStringSubmatch(token); m != nil {
+		return m[1] + m[2] + "#" + m[3], true
+	}
+	return "", false
+}
+
+func recentClickUpID(token string) bool {
+	if len(token) < 6 || !taskIDRe.MatchString(token) {
+		return false
+	}
+	var hasLetter, hasDigit bool
+	for _, r := range token {
+		hasLetter = hasLetter || unicode.IsLetter(r)
+		hasDigit = hasDigit || unicode.IsDigit(r)
+	}
+	return hasLetter && hasDigit
 }
