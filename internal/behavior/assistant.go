@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LDKhangg/nexus-hub/internal/domain"
 	"github.com/LDKhangg/nexus-hub/internal/workflow"
@@ -27,8 +28,9 @@ import (
 // propose the change with "Làm"/"Huỷ" buttons, and only the owner's tap
 // runs it, through the same handlers as the slash commands.
 //
-// The owner's text is never stored in the database or logged: the webhook
-// hands it to the worker through AssistantInbox, in memory. Recent turns of
+// The owner's raw turn is never stored in the database or logged: the webhook
+// hands it to the worker through AssistantInbox, in memory. A bounded work
+// request is stored only when start_task needs owner confirmation. Recent turns of
 // the chat are kept in a bounded in-memory history (assistant_history.go),
 // and a sanitized persisted summary seeds the next process after restart.
 // The inbox worker only takes
@@ -588,8 +590,8 @@ func assistantBusyErr(err error) bool {
 
 // --- worker side ---
 
-// assistantPayload is what an assistant_action approval keeps: the minimal
-// arguments of the write, never the owner's message.
+// assistantPayload is what an assistant_action approval keeps: the bounded
+// arguments needed to run the approved write.
 type assistantPayload struct {
 	Ref            string `json:"ref,omitempty"`
 	Name           string `json:"name,omitempty"`
@@ -598,6 +600,9 @@ type assistantPayload struct {
 	WaitID         int64  `json:"wait_id,omitempty"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	ChatID         int64  `json:"chat_id,omitempty"`
+	Request        string `json:"request,omitempty"`
+	Task           string `json:"task,omitempty"`
+	Repo           string `json:"repo,omitempty"`
 }
 
 // assistantJob is one queued assistant request. text is the owner's
@@ -888,6 +893,14 @@ func assistantResource(p assistantPayload) string {
 	if p.ExecutionID > 0 {
 		return "execution:" + strconv.FormatInt(p.ExecutionID, 10)
 	}
+	if p.Task != "" {
+		if ref, ok := ParseTaskRefTeam(p.Task); ok {
+			return "task:" + ref.ID
+		}
+	}
+	if p.Repo != "" {
+		return "repo:" + p.Repo
+	}
 	sum := sha256.Sum256([]byte(p.Name))
 	return hex.EncodeToString(sum[:8])
 }
@@ -922,6 +935,10 @@ func (w *InboxWorker) assistantCallback(ctx context.Context, u InboundUpdate, to
 	case toolWorkflowCancel, toolWorkflowResume, toolWorkflowRetry:
 		if !validAssistantWorkflowPayload(u.WorkspaceID, a.Action, p) {
 			return msgBadButton, NoteBadCallback, true
+		}
+	case assistantStartWorkAction:
+		if decision == DecisionApproved {
+			return w.approveAssistantStartWork(ctx, u, to, a, p, actor)
 		}
 	default:
 		return msgBadButton, NoteBadCallback, true
@@ -975,6 +992,48 @@ func (w *InboxWorker) assistantCallback(ctx context.Context, u InboundUpdate, to
 		return msgAssistantDone, out.code, true
 	}
 	return msgAssistantNotDone, out.code, true
+}
+
+func (w *InboxWorker) approveAssistantStartWork(ctx context.Context, u InboundUpdate, to ChatRef, a Approval, p assistantPayload, actor string) (string, string, bool) {
+	request := sanitizeWorkflowInstruction(p.Request)
+	if request == "" || utf8.RuneCountInString(request) > maxLocalInstructionRunes || (p.Task == "" && p.Repo == "") {
+		return msgBadButton, NoteBadCallback, true
+	}
+	ref := TaskRef{}
+	if p.Task != "" {
+		var ok bool
+		if ref, ok = taskURLTaskRef(p.Task); !ok {
+			ref, ok = ParseTaskRefTeam(p.Task)
+		}
+		if !ok {
+			return msgBadButton, NoteBadCallback, true
+		}
+	}
+	repo := ""
+	if p.Repo != "" {
+		repo = w.registeredRepo(ctx, u.WorkspaceID, p.Repo)
+		if repo == "" {
+			return msgAssistantNotDone, planStatusRepoUnknown, true
+		}
+	}
+	conversation, err := w.ensureConversation(ctx, to)
+	if err != nil || conversation.ID <= 0 {
+		return msgAssistantNotDone, planStatusFailed, false
+	}
+	decided, err := w.d.Approvals.Decide(ctx, u.WorkspaceID, a.Nonce, DecisionApproved, "", actor, w.now())
+	if err != nil || decided.Decision != DecisionApproved {
+		text, code := handlerText("", err)
+		return text, code, code == "stale"
+	}
+	exec, status := w.startPlan(ctx, u, ref, repo, request, conversation.ID)
+	if status != "" {
+		return msgAssistantNotDone, status, true
+	}
+	out := w.reply(ctx, to, workflow.FormatRef(exec.ID)+": đã nhận, đang lập kế hoạch…", "")
+	if out.code != "" {
+		return msgAssistantDone, out.code, true
+	}
+	return msgAssistantDone, "", true
 }
 
 func isAssistantWorkflowAction(action string) bool {

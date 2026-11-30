@@ -130,10 +130,11 @@ var openTaskTopicTool = domain.ToolDef{Name: toolOpenTaskTopic,
 // startTaskTool starts an orchestrated task (the same path as /plan). It is
 // offered only when the orchestrator is wired.
 var startTaskTool = domain.ToolDef{Name: toolStartTaskName,
-	Description: "Start an AI-planned task: the hub plans the request, runs the steps and reports in the task's topic. " +
-		"Use it when the owner asks to do, investigate or fix something on a ClickUp task. " +
+	Description: "Start AI-planned work: the hub plans the request, runs the steps and reports where the owner asked. " +
+		"Use it when the owner asks to do, investigate or fix something on a ClickUp task or registered repo. " +
 		"The task is a task ID, a custom task ID such as FC-6583, or a ClickUp task URL; it may be left out inside a task topic. " +
-		"The repo is an optional registered owner/repo. The result only has a status and the workflow ID (WF-n).",
+		"A registered owner/repo is enough without a task. The hub may ask the owner to confirm an inferred target with Làm/Huỷ. " +
+		"After status proposed, tell the owner to tap Làm and never say the work started. The result otherwise has a status and workflow ID (WF-n).",
 	InputSchema: toolSchema(`"request":{"type":"string","description":"what the owner wants done, in the owner's words"},"task":{"type":"string","description":"task ID, custom task ID or ClickUp task URL; optional inside a task topic"},"repo":{"type":"string","description":"registered owner/repo, optional"}`, "request")}
 
 // topicToolAvailable reports whether open_task_topic is offered for u: the
