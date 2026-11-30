@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` for an assigned task. The role boundaries and sequential handoff process in `AGENTS.md` override generic implementation/TDD instructions. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** DRAFT 2026-11-30, waits owner approval. Design approved by the owner in chat 2026-11-30 ("duyệt").
+**Status:** APPROVED 2026-11-30 by the owner in chat ("ok duyệt luôn ấy"). Design approved by the owner in chat 2026-11-30 ("duyệt").
 
 **Goal:** The owner chats with the hub in casual Vietnamese (no diacritics, slang, typos, mixed English, "cái hồi nãy") and the hub understands, resolves follow-ups from recent state, starts work from plain words, and asks only when it had to guess, without raising cost per turn.
 
