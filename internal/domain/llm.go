@@ -84,6 +84,8 @@ type Turn struct {
 	Images  []ImagePart
 	Calls   []ToolCall
 	Results []ToolResult
+	// Raw carries provider-specific assistant content within one in-memory turn.
+	Raw any
 }
 
 // StopReason is why the model stopped.
@@ -94,7 +96,15 @@ const (
 	StopToolUse   StopReason = "tool_use"
 	StopMaxTokens StopReason = "max_tokens"
 	StopRefusal   StopReason = "refusal"
+	StopPauseTurn StopReason = "pause_turn"
 )
+
+// WebFetchConfig bounds a provider's server-side public web fetch tool.
+type WebFetchConfig struct {
+	MaxUses, MaxContentTokens int64
+	// BlockedDomains lists hosts the provider must not fetch.
+	BlockedDomains []string
+}
 
 // ToolRequest is a tool-calling request. CacheStatic marks the system
 // prompt and the tool list as cacheable.
@@ -106,6 +116,8 @@ type ToolRequest struct {
 	CacheStatic   bool
 	// CacheHistory marks the newest turn as a cache breakpoint.
 	CacheHistory bool
+	// WebFetch enables a bounded provider-side public web fetch tool.
+	WebFetch *WebFetchConfig
 }
 
 // ToolResponse is the model's reply.
@@ -114,6 +126,10 @@ type ToolResponse struct {
 	Calls []ToolCall
 	Stop  StopReason
 	Usage Usage
+	// ServerToolUses counts provider-side tool requests made for this response.
+	ServerToolUses int
+	// Continuation carries opaque provider-specific content within one turn.
+	Continuation any
 	// Note is an optional fixed, safe detail about a completed call.
 	Note string
 }
