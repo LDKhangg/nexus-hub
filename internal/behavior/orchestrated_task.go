@@ -371,7 +371,7 @@ func repoNameByte(b byte) bool {
 }
 
 func assistantStartRequestLine(request string) string {
-	line := strings.Join(strings.Fields(sanitizeWorkflowInstruction(request)), " ")
+	line := redactText(strings.Join(strings.Fields(sanitizeWorkflowInstruction(request)), " "))
 	return capRunes(line, 200)
 }
 

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/LDKhangg/nexus-hub/internal/domain"
 	"github.com/LDKhangg/nexus-hub/internal/workflow"
@@ -87,8 +88,13 @@ func (c recentCard) Text() string {
 }
 
 func (c recentCard) Line() string {
+	line, _ := c.routerLine()
+	return line
+}
+
+func (c recentCard) routerLine() (string, int) {
 	if c.empty() {
-		return ""
+		return "", 0
 	}
 	tail := make([]string, 0, 2)
 	if c.LastRef != "" {
@@ -97,19 +103,53 @@ func (c recentCard) Line() string {
 	if c.TopicTask != "" {
 		tail = append(tail, "topic task: "+c.TopicTask)
 	}
-	parts := append([]string(nil), tail...)
-	if len(c.Workflows) > 0 {
-		open := make([]string, 0, len(c.Workflows))
-		for _, item := range c.Workflows {
-			candidate := append([]string{"open: " + strings.Join(append(open, item.text()), ", ")}, tail...)
-			if len(strings.Join(candidate, "; ")) > recentCardLineBytes {
-				break
-			}
-			open = append(open, item.text())
-			parts = candidate
+	if len(c.Workflows) == 0 {
+		return truncateAssistantBytes(strings.Join(tail, "; "), recentCardLineBytes), 0
+	}
+	if line := c.lineWithTitleLimit(tail, -1); len(line) <= recentCardLineBytes {
+		return line, len(c.Workflows)
+	}
+	maxTitleRunes := 0
+	for _, item := range c.Workflows {
+		maxTitleRunes = max(maxTitleRunes, utf8.RuneCountInString(item.Title))
+	}
+	for limit := maxTitleRunes - 1; limit > 0; limit-- {
+		if line := c.lineWithTitleLimit(tail, limit); len(line) <= recentCardLineBytes {
+			return line, len(c.Workflows)
 		}
 	}
-	return truncateAssistantBytes(strings.Join(parts, "; "), recentCardLineBytes)
+	if line := c.lineWithTitleLimit(tail, 0); len(line) <= recentCardLineBytes {
+		return line, len(c.Workflows)
+	}
+
+	// buildRecentCard supplies at most five workflows, whose title-free form
+	// fits. Keep this defensive path bounded for manually constructed cards.
+	open := make([]string, 0, len(c.Workflows))
+	for _, item := range c.Workflows {
+		candidate := append(append([]string(nil), open...), item.textWithTitleLimit(0))
+		line := recentCardLine(candidate, tail)
+		if len(line) > recentCardLineBytes {
+			break
+		}
+		open = candidate
+	}
+	return truncateAssistantBytes(recentCardLine(open, tail), recentCardLineBytes), len(open)
+}
+
+func (c recentCard) lineWithTitleLimit(tail []string, limit int) string {
+	open := make([]string, 0, len(c.Workflows))
+	for _, item := range c.Workflows {
+		open = append(open, item.textWithTitleLimit(limit))
+	}
+	return recentCardLine(open, tail)
+}
+
+func recentCardLine(open, tail []string) string {
+	parts := append([]string(nil), tail...)
+	if len(open) > 0 {
+		parts = append([]string{"open: " + strings.Join(open, ", ")}, tail...)
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (c recentCard) empty() bool {
@@ -117,9 +157,17 @@ func (c recentCard) empty() bool {
 }
 
 func (w cardWorkflow) text() string {
+	return w.textWithTitleLimit(-1)
+}
+
+func (w cardWorkflow) textWithTitleLimit(limit int) string {
 	s := w.Ref
-	if w.Title != "" {
-		s += " " + w.Title
+	title := w.Title
+	if limit >= 0 {
+		title = capRunes(title, limit)
+	}
+	if title != "" {
+		s += " " + title
 	}
 	if w.State != "" {
 		s += " (" + w.State + ")"
@@ -128,6 +176,7 @@ func (w cardWorkflow) text() string {
 }
 
 func recentCardTitle(s string) string {
+	s = redactText(s)
 	s = strings.ToValidUTF8(s, "")
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {

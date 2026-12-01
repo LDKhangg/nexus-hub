@@ -430,10 +430,11 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 			route = routeWorkFollowup
 		} else if ok {
 			routerText := ownerText
-			if line := card.Line(); line != "" {
+			line, clarifyCandidates := card.routerLine()
+			if line != "" {
 				routerText = "[Recent state] " + line + "\n" + ownerText
 			}
-			d, usage, rerr := a.route(ctx, jp, prior, routerText, len(card.Workflows))
+			d, usage, rerr := a.route(ctx, jp, prior, routerText, clarifyCandidates)
 			routerUsage, routerSteps, routerRan = usage, 1, true
 			switch {
 			case rerr != nil:
