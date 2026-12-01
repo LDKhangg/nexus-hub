@@ -24,6 +24,43 @@ func TaskSubject(taskID string) string { return SubjectTaskPrefix + taskID }
 // taskIDRe accepts ClickUp task IDs, including custom IDs such as "AB-12".
 var taskIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
+var clickUpCommentIDRe = regexp.MustCompile(`^[0-9A-Fa-f]{1,64}$`)
+
+// parseClickUpCommentURL accepts the two canonical ClickUp task URL path
+// forms with a comment query. It returns identifiers only.
+func parseClickUpCommentURL(s string) (taskID, commentID string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "app.clickup.com") || u.Port() != "" || u.User != nil {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+	if len(parts) == 2 && parts[0] == "t" {
+		taskID, err = url.PathUnescape(parts[1])
+	} else if len(parts) == 3 && parts[0] == "t" {
+		if _, teamErr := strconv.ParseUint(parts[1], 10, 64); teamErr != nil {
+			return "", "", false
+		}
+		taskID, err = url.PathUnescape(parts[2])
+	} else {
+		return "", "", false
+	}
+	commentID = u.Query().Get("comment")
+	if err != nil || !taskIDRe.MatchString(taskID) || !clickUpCommentIDRe.MatchString(commentID) {
+		return "", "", false
+	}
+	return taskID, commentID, true
+}
+
+func clickUpCommentURLInText(s string) (taskID, commentID string, ok bool) {
+	for _, field := range strings.Fields(s) {
+		candidate := strings.Trim(field, "<>[](){}.,!?;:'\"")
+		if taskID, commentID, ok = parseClickUpCommentURL(candidate); ok {
+			return taskID, commentID, true
+		}
+	}
+	return "", "", false
+}
+
 // Event is a source event reduced to the identifiers triggers look at. It
 // carries no message text.
 type Event struct {

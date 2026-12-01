@@ -193,6 +193,10 @@ func replyCommentContext(taskID string) string {
 		". To answer on ClickUp, call draft_clickup_comment; the hub threads the draft under that comment."
 }
 
+func clickUpCommentReadContext(taskID, commentID string) string {
+	return "[Context] ClickUp comment " + commentID + " on task " + taskID + "; use clickup_read_task."
+}
+
 // replyTaskContext is the fixed owner-turn prefix for a reply to a hub
 // message about a task. It names only the task's identifier, never the
 // replied-to text.

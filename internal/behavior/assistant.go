@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	agenttools "github.com/LDKhangg/nexus-hub/internal/agent/tools"
 	"github.com/LDKhangg/nexus-hub/internal/domain"
 	"github.com/LDKhangg/nexus-hub/internal/workflow"
 )
@@ -131,6 +132,12 @@ type Assistant struct {
 	RatePerMinute int
 	// EstimateUSD returns estimated model cost. Nil records zero cost.
 	EstimateUSD func(model string, usage domain.Usage) float64
+	// Registry, Policies and ToolSanitizer enable the owner's per-turn,
+	// read-only integration tools. Missing dependencies hide those tools.
+	Registry      *agenttools.Registry
+	Policies      PolicySource
+	ToolSanitizer agenttools.Sanitizer
+	ToolLimits    agenttools.Limits
 
 	mu        sync.Mutex
 	calls     map[int64][]time.Time // per chat, the calls in the last minute
@@ -402,6 +409,9 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 	if job.replyContext != "" {
 		ownerText = job.replyContext + "\n" + ownerText
 	}
+	if taskID, commentID, ok := clickUpCommentURLInText(job.text); ok {
+		ownerText = clickUpCommentReadContext(taskID, commentID) + "\n" + ownerText
+	}
 	card, cardErr := w.buildRecentCard(ctx, job.u, conversation.ID, prior)
 	if cardErr != nil {
 		slog.Warn("assistant card failed")
@@ -510,8 +520,10 @@ func (w *InboxWorker) toolLoop(ctx context.Context, tc domain.ToolCallingProvide
 	}
 	turns = append(turns, domain.Turn{Role: domain.UserRole, Text: ownerText, Images: job.images})
 	tools := w.assistantToolDefsFor(job.u)
+	external := w.assistantReadExecutor(ctx, job)
+	tools = append(tools, assistantExternalToolDefs(external)...)
 	tt := &assistantToolTurn{u: job.u, to: job.to, actor: job.actor, corr: job.corr,
-		ownerText: job.text, workflowID: job.workflowID, proposed: map[string]bool{}, recentPhotos: a.threadHistoryForExisting(job.u)}
+		ownerText: job.text, workflowID: job.workflowID, proposed: map[string]bool{}, recentPhotos: a.threadHistoryForExisting(job.u), external: external}
 	res := assistantTurnResult{model: model}
 	for step := 0; step < assistantMaxSteps; step++ {
 		offered := tools

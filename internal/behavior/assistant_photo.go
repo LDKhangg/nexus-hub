@@ -191,7 +191,7 @@ func (w *InboxWorker) assistantPhoto(ctx context.Context, u InboundUpdate, to Ch
 	replyContext := ""
 	workflowID := int64(0)
 	if linked {
-		replyContext = replyCommentContext(link.TaskID)
+		replyContext = clickUpCommentReadContext(link.TaskID, link.CommentID) + "\n" + replyCommentContext(link.TaskID)
 	} else {
 		taskID, taskReply, taskErr := messageTaskID(ctx, w.d.Conversations, u.WorkspaceID, u.IntegrationID, u.ChatID, u.ReplyToMessageID)
 		if taskErr != nil {

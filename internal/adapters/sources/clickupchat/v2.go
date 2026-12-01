@@ -22,6 +22,8 @@ const CodeCommentNotFound = "comment_not_found"
 // it).
 var v2TaskIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
+var v2CommentIDRe = regexp.MustCompile(`^[0-9A-Fa-f]{1,64}$`)
+
 // Comment is one task comment. Text is untrusted user text: it must never
 // be logged, stored as trusted data or put in errors. Username is set by
 // the user: callers clean and cap it before showing it.
@@ -77,6 +79,40 @@ func (c *HTTPClient) TaskComments(ctx context.Context, token, taskID string, sta
 			} `json:"user"`
 		} `json:"comments"`
 	}
+	if err := c.do(ctx, token, http.MethodGet, path, nil, &resp, CodeCommentNotFound, false); err != nil {
+		return nil, err
+	}
+	out := make([]Comment, 0, len(resp.Comments))
+	for _, d := range resp.Comments {
+		out = append(out, Comment{
+			ID: string(d.ID), Text: d.CommentText, UserID: string(d.User.ID), Username: d.User.Username, DateMS: int64(d.Date),
+		})
+	}
+	return out, nil
+}
+
+// CommentReplies returns all replies ClickUp includes for one task comment
+// (GET /api/v2/comment/{comment_id}/reply). The endpoint is authoritative;
+// callers must not use a comment's reply_count to decide whether to call it.
+func (c *HTTPClient) CommentReplies(ctx context.Context, token, commentID string) ([]Comment, error) {
+	if token == "" {
+		return nil, &Error{Code: CodeMissingCredentials}
+	}
+	if !v2CommentIDRe.MatchString(commentID) {
+		return nil, invalid()
+	}
+	var resp struct {
+		Comments []struct {
+			ID          flexString `json:"id"`
+			CommentText string     `json:"comment_text"`
+			Date        flexInt    `json:"date"`
+			User        struct {
+				ID       flexString `json:"id"`
+				Username string     `json:"username"`
+			} `json:"user"`
+		} `json:"comments"`
+	}
+	path := "/api/v2/comment/" + url.PathEscape(commentID) + "/reply"
 	if err := c.do(ctx, token, http.MethodGet, path, nil, &resp, CodeCommentNotFound, false); err != nil {
 		return nil, err
 	}

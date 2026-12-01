@@ -48,7 +48,7 @@ func (w *InboxWorker) commentCommand(ctx context.Context, u InboundUpdate, to Ch
 			job := assistantJob{u: u, to: to, actor: actor, corr: corr, text: text,
 				topicContext: topicTarget{kind: TopicSubjectClickUpTask, key: ref.ID}.contextLine() + "\n" + commentInstruction}
 			if linked && link.TaskID == ref.ID {
-				job.replyContext = replyCommentContext(link.TaskID)
+				job.replyContext = clickUpCommentReadContext(link.TaskID, link.CommentID) + "\n" + replyCommentContext(link.TaskID)
 			}
 			return w.queueAssistantJob(ctx, job)
 		}
