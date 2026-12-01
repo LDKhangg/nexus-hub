@@ -584,11 +584,25 @@ func TestB2StartTask_TaskRequiredAndTaskArgument(t *testing.T) {
 			t.Errorf("task %q: err=%v %q calls %d", bad, isErr, text, e3.st.callCount())
 		}
 	}
-	// The task argument beats the topic's task.
+	// A model-only task that differs from the topic is proposed; an owner-named task starts.
 	e4 := newB2Env()
-	e4.startTool(e4.turn(b1Thread), map[string]any{"request": "do it", "task": "86other"})
-	if r := e4.st.started(); len(r) != 1 || r[0].ClickUpTaskID != "86other" {
-		t.Fatalf("explicit task in topic: %+v", r)
+	e4.w.d.Approvals = newP4Approvals()
+	m, text, isErr = e4.startTool(e4.turn(b1Thread), map[string]any{"request": "do it", "task": "86other"})
+	if isErr || m["status"] != "proposed" || e4.st.callCount() != 0 {
+		t.Fatalf("inferred task in topic: %q calls %d", text, e4.st.callCount())
+	}
+	if got := e4.m.last(t); len(got.Buttons) != 1 || len(got.Buttons[0]) != 2 || got.Buttons[0][0].Text != "Làm" || got.Buttons[0][1].Text != "Huỷ" {
+		t.Fatalf("inferred task proposal: %+v", got)
+	}
+	e5 := newB2Env()
+	tt := e5.turn(b1Thread)
+	tt.ownerText = "làm 86other"
+	m, text, isErr = e5.startTool(tt, map[string]any{"request": "do it", "task": "86other"})
+	if isErr || m["status"] != "started" {
+		t.Fatalf("owner-named task in topic: %q", text)
+	}
+	if r := e5.st.started(); len(r) != 1 || r[0].ClickUpTaskID != "86other" {
+		t.Fatalf("owner-named task in topic: %+v", r)
 	}
 }
 

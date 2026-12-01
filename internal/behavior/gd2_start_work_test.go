@@ -90,7 +90,8 @@ func TestGD2StartWorkInferredTargetProposesBoundedConfirmation(t *testing.T) {
 		t.Fatalf("result=%q calls=%d", text, e.st.callCount())
 	}
 	msg := e.m.last(t)
-	if !strings.HasPrefix(msg.Text, "Em hiểu: ") || !strings.HasSuffix(msg.Text, " — FC-6583") || strings.Count(msg.Text, "x") != 200 {
+	wantText := "Em hiểu: " + strings.Repeat("x", 199) + "… — FC-6583"
+	if msg.Text != wantText {
 		t.Fatalf("confirmation=%q", msg.Text)
 	}
 	if len(msg.Buttons) != 1 || len(msg.Buttons[0]) != 2 || msg.Buttons[0][0].Text != "Làm" || msg.Buttons[0][1].Text != "Huỷ" {
