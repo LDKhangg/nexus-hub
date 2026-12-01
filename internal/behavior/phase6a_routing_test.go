@@ -334,7 +334,7 @@ func TestPhase6aRouter_RouteIsAuthoritative(t *testing.T) {
 	if err := json.Unmarshal([]byte(assistantRouterSchema), &schema); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(schema.Required, ",") != "route,reply,tier" || strings.Join(schema.Properties.Tier.Enum, ",") != "none,work,deep" {
+	if strings.Join(schema.Required, ",") != "route,reply,tier,intent" || strings.Join(schema.Properties.Tier.Enum, ",") != "none,work,deep" {
 		t.Fatalf("schema required=%v tier=%v", schema.Required, schema.Properties.Tier.Enum)
 	}
 	for _, tier := range []string{"none", "work", "deep"} {
@@ -446,14 +446,14 @@ func TestPhase6aSystemPromptStableAcrossWorkflowTurns(t *testing.T) {
 		t.Fatalf("plain: %+v %v", plain, err)
 	}
 	wf, err := e.w.converse(ctx, p6aJob("còn bao lâu nữa?", 101, ""))
-	if err != nil || wf.route != routeSkip || wf.model != p6aWork {
+	if err != nil || wf.route != routeWork || wf.model != p6aWork {
 		t.Fatalf("workflow: route=%q model=%q err=%v", wf.route, wf.model, err)
 	}
-	if len(m.jsonReqs) != 1 {
-		t.Fatalf("router calls=%d; the workflow turn must skip it", len(m.jsonReqs))
+	if len(m.jsonReqs) != 2 {
+		t.Fatalf("router calls=%d; the workflow turn must use it", len(m.jsonReqs))
 	}
 	deep, err := e.w.converse(ctx, p6aJob("phân tích", 0, assistantTierDeep))
-	if err != nil || deep.route != routeDeep || deep.model != p6aDeep || len(m.jsonReqs) != 1 {
+	if err != nil || deep.route != routeDeep || deep.model != p6aDeep || len(m.jsonReqs) != 2 {
 		t.Fatalf("deep: route=%q model=%q json=%d err=%v", deep.route, deep.model, len(m.jsonReqs), err)
 	}
 	if len(m.toolReqs) != 3 {
@@ -651,7 +651,7 @@ func TestPhase6aUsageLogHasNoText(t *testing.T) {
 		t.Fatalf("usage lines=%d: %s", len(turns), logs.String())
 	}
 	allowed := map[string]bool{"time": true, "level": true, "msg": true, "route": true, "model": true, "steps": true,
-		"input_tokens": true, "output_tokens": true, "cache_read_tokens": true, "cache_write_tokens": true, "latency_ms": true,
+		"input_tokens": true, "output_tokens": true, "cache_read_tokens": true, "cache_write_tokens": true, "latency_ms": true, "est_usd": true,
 		// Fix R-3: router usage fields.
 		"router_model": true, "router_input_tokens": true, "router_output_tokens": true, "router_cache_read_tokens": true, "router_cache_write_tokens": true,
 		// Hotfix: fixed router failure code.

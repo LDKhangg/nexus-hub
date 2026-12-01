@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,10 @@ const (
 	msgPlanNotReady    = "Không bắt đầu được việc này, thử lại sau."
 	msgPlanRepoUnknown = "Repo này chưa đăng ký trên hub (nh github-repo)."
 )
+
+const assistantStartWorkAction = "assistant_start_work"
+
+var explicitTargetTrimRe = regexp.MustCompile(`^[\p{P}\p{S}]+|[\p{P}\p{S}]+$`)
 
 // OrchestratedTaskStarter starts orchestrated tasks (implemented by
 // storage.OrchestratedTaskStore). A repeated request of the same update
@@ -139,9 +144,13 @@ func (w *InboxWorker) startPlan(ctx context.Context, u InboundUpdate, ref TaskRe
 	if instruction == "" || utf8.RuneCountInString(instruction) > maxLocalInstructionRunes {
 		return workflow.Execution{}, planStatusUsage
 	}
-	canonical, err := w.resolveTask(ctx, u.WorkspaceID, ref)
-	if err != nil {
-		return workflow.Execution{}, planStatusTaskUnreadable
+	canonical := ""
+	if ref.ID != "" {
+		var err error
+		canonical, err = w.resolveTask(ctx, u.WorkspaceID, ref)
+		if err != nil {
+			return workflow.Execution{}, planStatusTaskUnreadable
+		}
 	}
 	if w.d.Conversations == nil || conversationID <= 0 {
 		return workflow.Execution{}, planStatusFailed
@@ -190,6 +199,10 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	if err != nil || request == "" {
 		return toolErr(errToolArgs)
 	}
+	request = sanitizeWorkflowInstruction(request)
+	if request == "" {
+		return toolJSON(map[string]any{"status": planStatusUsage})
+	}
 	rawTask, err := args.str("task")
 	if err != nil {
 		return toolErr(errToolArgs)
@@ -201,7 +214,8 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	if !w.startTaskAvailable() {
 		return toolJSON(map[string]any{"status": planStatusNotAvailable})
 	}
-	var ref TaskRef
+	topicRef, inTopic := w.topicTaskRef(ctx, tt.u)
+	ref := TaskRef{}
 	switch {
 	case rawTask != "":
 		var ok bool
@@ -212,16 +226,28 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 			return toolErr(errToolArgs)
 		}
 	default:
-		var ok bool
-		if ref, ok = w.topicTaskRef(ctx, tt.u); !ok {
-			return toolJSON(map[string]any{"status": "task_required"})
-		}
+		ref = topicRef
 	}
 	repo := ""
+	repos := w.registeredRepos(ctx, tt.u.WorkspaceID)
 	if rawRepo != "" {
-		repo = w.registeredRepo(ctx, tt.u.WorkspaceID, rawRepo)
+		for _, candidate := range repos {
+			if strings.EqualFold(candidate, rawRepo) {
+				repo = candidate
+				break
+			}
+		}
 		if repo == "" {
 			return toolJSON(map[string]any{"status": planStatusRepoUnknown})
+		}
+	}
+	if ref.ID == "" && repo == "" {
+		return toolJSON(map[string]any{"status": "task_required"})
+	}
+	if ref.ID != "" {
+		_, err := w.resolveTask(ctx, tt.u.WorkspaceID, ref)
+		if err != nil {
+			return toolJSON(map[string]any{"status": planStatusTaskUnreadable})
 		}
 	}
 	if tt.proposed == nil {
@@ -229,6 +255,26 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	}
 	if tt.proposed[toolStartTaskName] {
 		return toolJSON(map[string]any{"status": "already_started"})
+	}
+	explicitTask, explicitRepoName, _ := explicitTarget(tt.ownerText, repos)
+	taskOK := rawTask == "" || (inTopic && strings.EqualFold(ref.ID, topicRef.ID)) ||
+		strings.EqualFold(ref.ID, explicitTask)
+	repoOK := repo == "" || inTopic || strings.EqualFold(repo, explicitRepoName)
+	explicit := taskOK && repoOK
+	if !explicit {
+		tt.proposed[toolStartTaskName] = true
+		target := ref.ID
+		if target == "" {
+			target = repo
+		}
+		text := "Em hiểu: " + assistantStartRequestLine(request) + " — " + target
+		out := w.proposeAssistantAction(ctx, tt.u, tt.to, assistantStartWorkAction, assistantPayload{
+			Request: request, Task: ref.ID, Repo: repo,
+		}, text)
+		if out.code != "assistant_"+assistantStartWorkAction && out.code != "assistant_message_not_saved" {
+			return toolJSON(map[string]any{"status": planStatusFailed})
+		}
+		return toolJSON(map[string]any{"status": "proposed"})
 	}
 	conversation, err := w.ensureConversation(ctx, tt.to)
 	if err != nil || conversation.ID <= 0 {
@@ -240,6 +286,93 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	}
 	tt.proposed[toolStartTaskName] = true
 	return toolJSON(map[string]any{"status": "started", "workflow": workflow.FormatRef(exec.ID)})
+}
+
+// explicitTarget finds a ClickUp task reference or a registered repository
+// that the owner named directly. Repository names match whole words; a bare
+// repository part is accepted only when it identifies one registered repo.
+func explicitTarget(text string, repos []string) (taskRef, repo string, ok bool) {
+	for _, field := range strings.Fields(text) {
+		token := explicitTargetTrimRe.ReplaceAllString(field, "")
+		ref, parsed := ParseTaskRefTeam(token)
+		if !parsed {
+			continue
+		}
+		if strings.Contains(token, "://") || customTaskIDRe.MatchString(ref.ID) || explicitClickUpID(ref.ID) {
+			taskRef = ref.ID
+			break
+		}
+	}
+	lower := strings.ToLower(text)
+	for _, candidate := range repos {
+		if repoWholeWord(lower, strings.ToLower(candidate)) {
+			repo = candidate
+			break
+		}
+	}
+	if repo == "" {
+		parts := make(map[string]string)
+		ambiguous := make(map[string]bool)
+		for _, candidate := range repos {
+			_, part, found := strings.Cut(candidate, "/")
+			if !found || part == "" {
+				continue
+			}
+			key := strings.ToLower(part)
+			if _, exists := parts[key]; exists {
+				ambiguous[key] = true
+			}
+			parts[key] = candidate
+		}
+		for _, candidate := range repos {
+			_, part, found := strings.Cut(candidate, "/")
+			key := strings.ToLower(part)
+			if found && !ambiguous[key] && repoWholeWord(lower, key) {
+				repo = parts[key]
+				break
+			}
+		}
+	}
+	return taskRef, repo, taskRef != "" || repo != ""
+}
+
+func explicitClickUpID(token string) bool {
+	if len(token) < 6 {
+		return false
+	}
+	var hasLetter, hasDigit bool
+	for _, r := range token {
+		hasLetter = hasLetter || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'
+		hasDigit = hasDigit || r >= '0' && r <= '9'
+	}
+	return hasLetter && hasDigit
+}
+
+func repoWholeWord(text, name string) bool {
+	for start := 0; start <= len(text)-len(name); {
+		i := strings.Index(text[start:], name)
+		if i < 0 {
+			return false
+		}
+		i += start
+		beforeOK := i == 0 || !repoNameByte(text[i-1])
+		end := i + len(name)
+		afterOK := end == len(text) || !repoNameByte(text[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		start = i + 1
+	}
+	return false
+}
+
+func repoNameByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-' || b == '.' || b == '/'
+}
+
+func assistantStartRequestLine(request string) string {
+	line := redactText(strings.Join(strings.Fields(sanitizeWorkflowInstruction(request)), " "))
+	return capRunes(line, 200)
 }
 
 // registeredRepo returns the registered repo equal to name, else "".
@@ -257,6 +390,17 @@ func (w *InboxWorker) registeredRepo(ctx context.Context, workspaceID, name stri
 		}
 	}
 	return ""
+}
+
+func (w *InboxWorker) registeredRepos(ctx context.Context, workspaceID string) []string {
+	if w.d.LocalTasks == nil {
+		return nil
+	}
+	repos, err := w.d.LocalTasks.RegisteredRepos(ctx, workspaceID)
+	if err != nil {
+		return nil
+	}
+	return repos
 }
 
 // maxStatusPlanTasks bounds the task lines of one /status.

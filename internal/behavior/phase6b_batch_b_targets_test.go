@@ -606,7 +606,7 @@ func TestPhase6bB1_ContextLineAndThreadHistory(t *testing.T) {
 		return j
 	}
 	res, err := e.w.converse(ctx, job(b1Thread, "thêm test cho case X", b1TaskLine))
-	if err != nil || res.route != routeSkip || res.model != p6aWork || len(m.jsonReqs) != 0 {
+	if err != nil || res.route != routeWork || res.model != p6aWork || len(m.jsonReqs) != 1 {
 		t.Fatalf("topic turn: %+v err=%v router calls=%d", res, err, len(m.jsonReqs))
 	}
 	owner := m.toolReqs[0].Turns[len(m.toolReqs[0].Turns)-1].Text
@@ -631,10 +631,10 @@ func TestPhase6bB1_ContextLineAndThreadHistory(t *testing.T) {
 	if _, err := e.w.converse(ctx, job(0, "chào", "")); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.jsonReqs) != 1 {
-		t.Fatalf("router calls=%d, want 1 (General turn)", len(m.jsonReqs))
+	if len(m.jsonReqs) != 2 {
+		t.Fatalf("router calls=%d, want 2 (topic and General turns)", len(m.jsonReqs))
 	}
-	for _, msg := range m.jsonReqs[0].Messages {
+	for _, msg := range m.jsonReqs[1].Messages {
 		if strings.Contains(msg.Text, "thêm test cho case X") {
 			t.Fatalf("General router saw the topic's message: %q", msg.Text)
 		}

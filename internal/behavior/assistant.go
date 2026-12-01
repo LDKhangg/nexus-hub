@@ -8,10 +8,12 @@ import (
 	"errors"
 	"log"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LDKhangg/nexus-hub/internal/domain"
 	"github.com/LDKhangg/nexus-hub/internal/workflow"
@@ -26,8 +28,9 @@ import (
 // propose the change with "Làm"/"Huỷ" buttons, and only the owner's tap
 // runs it, through the same handlers as the slash commands.
 //
-// The owner's text is never stored in the database or logged: the webhook
-// hands it to the worker through AssistantInbox, in memory. Recent turns of
+// The owner's raw turn is never stored in the database or logged: the webhook
+// hands it to the worker through AssistantInbox, in memory. A bounded work
+// request is stored only when start_task needs owner confirmation. Recent turns of
 // the chat are kept in a bounded in-memory history (assistant_history.go),
 // and a sanitized persisted summary seeds the next process after restart.
 // The inbox worker only takes
@@ -121,6 +124,8 @@ type Assistant struct {
 	// RatePerMinute is each chat's message budget per minute
 	// (assistant_rate_per_minute); it only stops runaway loops.
 	RatePerMinute int
+	// EstimateUSD returns estimated model cost. Nil records zero cost.
+	EstimateUSD func(model string, usage domain.Usage) float64
 
 	mu        sync.Mutex
 	calls     map[int64][]time.Time // per chat, the calls in the last minute
@@ -281,6 +286,11 @@ How to answer:
 - Plain text only: Telegram shows no Markdown formatting here. Use short paragraphs and simple "-" lists; code may be written as plain lines.
 - Earlier messages of this chat may be included for context. The hub keeps recent exchanges in memory and may restore a compact sanitized summary after restart.
 
+Casual input and recent state:
+- The owner often writes casual Vietnamese without diacritics, with typos, mixed English, slang and short forms: ko/k = không, dc/đc = được, r = rồi, e = em, a = anh, ntn = như thế nào, hnay = hôm nay. Read it as the well-formed message. Never ask the owner to rephrase it as a command or syntax.
+- Use "[Recent state]" to resolve references such as "cái đó", "hồi nãy", "task đó", "PR kia", and "làm tiếp". With one clear candidate, act on it. With two or more matching candidates, ask one short question that names each WF-n and title. With none, ask what the owner means.
+- Do not ask when the target is clear.
+
 Hub tools:
 - When the answer needs hub data (contacts, behavior runs and their traces, report preferences and templates, workflow executions, their history and the job queue), call the tools and answer from their results. Never invent IDs, names, states or numbers; if a tool fails or finds nothing, say so.
 - Tools that change something (contact_alias, report_style, workflow_cancel, workflow_resume, workflow_retry) never act by themselves: they send the owner a confirmation message with "Làm"/"Huỷ" buttons, and only the owner's tap runs the change. After proposing one, tell the owner to confirm with the buttons; never say the change is done. Propose a change only when the owner asks for it.
@@ -392,15 +402,20 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 	if job.replyContext != "" {
 		ownerText = job.replyContext + "\n" + ownerText
 	}
+	card, cardErr := w.buildRecentCard(ctx, job.u, conversation.ID, prior)
+	if cardErr != nil {
+		slog.Warn("assistant card failed")
+		card = recentCard{}
+	}
 	// Pick the model. /deep runs on the deep model without the router. A
-	// turn with a resolved workflow target, a provider without native
-	// structured output (the CLI providers) or an unset fast model skips the
+	// provider without native structured output (the CLI providers) or an
+	// unset fast model skips the
 	// router and keeps today's path on assistant_model. Otherwise the router
 	// answers simple messages itself or escalates; any router failure falls
 	// back to assistant_model (fail upward, never a fast answer). A turn in
-	// a topic with the topic subject as context skips the router like a
-	// resolved workflow target. A reply
-	// to a question the assistant just asked skips the router too, so a
+	// Topics and workflow-targeted turns include their resolved context and
+	// still run the router. A reply to a question the assistant just asked
+	// skips the router, so a
 	// short "ok" to an offer reaches the tools on assistant_model.
 	model, route := res.model, res.route
 	var (
@@ -410,15 +425,23 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		routerErr   string
 		answered    bool
 	)
-	if job.tier != assistantTierDeep && job.workflowID <= 0 && job.topicContext == "" && job.replyContext == "" && a.FastModel != "" {
+	if job.tier != assistantTierDeep && job.replyContext == "" && a.FastModel != "" {
 		if jp, ok := p.(domain.JSONProvider); ok && lastAssistantAsked(prior) {
 			route = routeWorkFollowup
 		} else if ok {
-			d, usage, rerr := a.route(ctx, jp, prior, ownerText)
+			routerText := ownerText
+			line, clarifyCandidates := card.routerLine()
+			if line != "" {
+				routerText = "[Recent state] " + line + "\n" + ownerText
+			}
+			d, usage, rerr := a.route(ctx, jp, prior, routerText, clarifyCandidates)
 			routerUsage, routerSteps, routerRan = usage, 1, true
 			switch {
 			case rerr != nil:
 				route, routerErr = routeWorkFallback, routerErrorCode(rerr)
+			case d.intent == routeClarify:
+				res = assistantTurnResult{text: d.reply, model: a.FastModel, usage: usage}
+				route, answered, routerRan = routeClarify, true, false
 			case d.route == routeAnswer:
 				// The fast call is the final answer: its usage is the
 				// turn's, not a separate router line.
@@ -426,12 +449,18 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 				route, answered, routerRan = routeAnswer, true, false
 			case d.route == routeDeep:
 				model, route = a.deepModel(), routeDeep
+			case d.intent == routeStartWork:
+				route = routeStartWork
+				ownerText = "[Hub hint] The owner asks for work to be started; use start_task if the target is clear.\n" + ownerText
 			default:
 				route = routeWork
 			}
 		}
 	}
 	if !answered {
+		if text := card.Text(); text != "" {
+			ownerText = text + "\n" + ownerText
+		}
 		if tc, ok := p.(domain.ToolCallingProvider); ok {
 			res, err = w.toolLoop(ctx, tc, job, prior, ownerText, model)
 		} else {
@@ -562,8 +591,8 @@ func assistantBusyErr(err error) bool {
 
 // --- worker side ---
 
-// assistantPayload is what an assistant_action approval keeps: the minimal
-// arguments of the write, never the owner's message.
+// assistantPayload is what an assistant_action approval keeps: the bounded
+// arguments needed to run the approved write.
 type assistantPayload struct {
 	Ref            string `json:"ref,omitempty"`
 	Name           string `json:"name,omitempty"`
@@ -572,6 +601,9 @@ type assistantPayload struct {
 	WaitID         int64  `json:"wait_id,omitempty"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	ChatID         int64  `json:"chat_id,omitempty"`
+	Request        string `json:"request,omitempty"`
+	Task           string `json:"task,omitempty"`
+	Repo           string `json:"repo,omitempty"`
 }
 
 // assistantJob is one queued assistant request. text is the owner's
@@ -701,6 +733,11 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 		<-done
 	}
 	notice.Stop()
+	estUSD := 0.0
+	if a.EstimateUSD != nil {
+		estUSD = a.EstimateUSD(res.model, res.usage) + a.EstimateUSD(res.routerModel, res.routerUsage)
+		estUSD = math.Round(estUSD*1_000_000) / 1_000_000
+	}
 	slog.Info("assistant turn",
 		"route", res.route,
 		"model", res.model,
@@ -715,6 +752,7 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 		"router_cache_read_tokens", res.routerUsage.CacheRead,
 		"router_cache_write_tokens", res.routerUsage.CacheWrite,
 		"router_error", res.routerError,
+		"est_usd", estUSD,
 		"latency_ms", time.Since(started).Milliseconds(),
 	)
 	if ctx.Err() != nil {
@@ -856,6 +894,14 @@ func assistantResource(p assistantPayload) string {
 	if p.ExecutionID > 0 {
 		return "execution:" + strconv.FormatInt(p.ExecutionID, 10)
 	}
+	if p.Task != "" {
+		if ref, ok := ParseTaskRefTeam(p.Task); ok {
+			return "task:" + ref.ID
+		}
+	}
+	if p.Repo != "" {
+		return "repo:" + p.Repo
+	}
 	sum := sha256.Sum256([]byte(p.Name))
 	return hex.EncodeToString(sum[:8])
 }
@@ -890,6 +936,10 @@ func (w *InboxWorker) assistantCallback(ctx context.Context, u InboundUpdate, to
 	case toolWorkflowCancel, toolWorkflowResume, toolWorkflowRetry:
 		if !validAssistantWorkflowPayload(u.WorkspaceID, a.Action, p) {
 			return msgBadButton, NoteBadCallback, true
+		}
+	case assistantStartWorkAction:
+		if decision == DecisionApproved {
+			return w.approveAssistantStartWork(ctx, u, to, a, p, actor)
 		}
 	default:
 		return msgBadButton, NoteBadCallback, true
@@ -943,6 +993,48 @@ func (w *InboxWorker) assistantCallback(ctx context.Context, u InboundUpdate, to
 		return msgAssistantDone, out.code, true
 	}
 	return msgAssistantNotDone, out.code, true
+}
+
+func (w *InboxWorker) approveAssistantStartWork(ctx context.Context, u InboundUpdate, to ChatRef, a Approval, p assistantPayload, actor string) (string, string, bool) {
+	request := sanitizeWorkflowInstruction(p.Request)
+	if request == "" || utf8.RuneCountInString(request) > maxLocalInstructionRunes || (p.Task == "" && p.Repo == "") {
+		return msgBadButton, NoteBadCallback, true
+	}
+	ref := TaskRef{}
+	if p.Task != "" {
+		var ok bool
+		if ref, ok = taskURLTaskRef(p.Task); !ok {
+			ref, ok = ParseTaskRefTeam(p.Task)
+		}
+		if !ok {
+			return msgBadButton, NoteBadCallback, true
+		}
+	}
+	repo := ""
+	if p.Repo != "" {
+		repo = w.registeredRepo(ctx, u.WorkspaceID, p.Repo)
+		if repo == "" {
+			return msgAssistantNotDone, planStatusRepoUnknown, true
+		}
+	}
+	conversation, err := w.ensureConversation(ctx, to)
+	if err != nil || conversation.ID <= 0 {
+		return msgAssistantNotDone, planStatusFailed, false
+	}
+	decided, err := w.d.Approvals.Decide(ctx, u.WorkspaceID, a.Nonce, DecisionApproved, "", actor, w.now())
+	if err != nil || decided.Decision != DecisionApproved {
+		text, code := handlerText("", err)
+		return text, code, code == "stale"
+	}
+	exec, status := w.startPlan(ctx, u, ref, repo, request, conversation.ID)
+	if status != "" {
+		return msgAssistantNotDone, status, true
+	}
+	out := w.reply(ctx, to, workflow.FormatRef(exec.ID)+": đã nhận, đang lập kế hoạch…", "")
+	if out.code != "" {
+		return msgAssistantDone, out.code, true
+	}
+	return msgAssistantDone, "", true
 }
 
 func isAssistantWorkflowAction(action string) bool {
