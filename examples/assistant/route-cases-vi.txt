@@ -24,7 +24,7 @@ answer|none|sql index b-tree hoat dong ra sao, noi ngan thoi
 
 # Workspace questions, casual
 work|none|hnay co PR nao cho review ko e
-work|none|wf 12 chay toi dau r
+progress|none|wf 12 chay toi dau r
 work|none|task fc-6583 sao r
 work|none|tinh hinh hom nay the nao
 work|none|co job nao fail ko
@@ -75,7 +75,7 @@ deep|none|review ky giup a thiet ke job queue dung postgres skip locked: race co
 deep|none|viet giup a mot ban plan chi tiet cho viec chuyen hub sang multi-tenant
 
 # Typos and mixed language
-work|none|stauts wf 12 sao r
+progress|none|stauts wf 12 sao r
 work|none|co pr nao pending approve k
 answer|none|giai thich giup a cai CAP theorem
 work|none|cancle cai workflow dang chay
