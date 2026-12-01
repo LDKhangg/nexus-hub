@@ -29,8 +29,8 @@ work|none|task fc-6583 sao r
 work|none|tinh hinh hom nay the nao
 work|none|co job nao fail ko
 work|none|hub hom qua lam dc gi
-work|task|task nay sao roi e
-work|none|check giup a workflow dang chay
+progress|task|task nay sao roi e
+progress|none|check giup a workflow dang chay
 
 # Changes (must never be a fast answer)
 work|none|huy wf 12 di
