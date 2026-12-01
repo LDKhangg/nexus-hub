@@ -56,7 +56,10 @@ func (w *InboxWorker) workflowOrAssistant(ctx context.Context, u InboundUpdate, 
 	if a == nil || a.Inbox == nil {
 		return w.reply(ctx, to, msgHint, "")
 	}
-	key := strings.TrimPrefix(strings.TrimSpace(u.Args), AssistantTextPrefix)
+	key, staged := strings.CutPrefix(strings.TrimSpace(u.Args), AssistantTextPrefix)
+	if !staged {
+		return w.reply(ctx, to, msgAssistantGone, "assistant_text_gone")
+	}
 	// The link is read before the text is taken, so a retry still has it.
 	link, linked, err := lookupReplyComment(ctx, w.d.CommentLinks, u.WorkspaceID, u.IntegrationID, u.ChatID, u.ReplyToMessageID)
 	if err != nil {

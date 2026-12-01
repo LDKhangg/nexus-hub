@@ -36,6 +36,8 @@ const (
 	usageAlias      = "Cú pháp: /alias <platform:id> <tên>"
 )
 
+const msgUnsupportedMedia = "Em đọc được chữ, ảnh và link; file/voice chưa hỗ trợ."
+
 // InboxSettings tunes the inbound worker.
 type InboxSettings struct {
 	PollInterval   time.Duration // idle wait between claims
@@ -293,7 +295,10 @@ func (w *InboxWorker) dispatch(ctx context.Context, u InboundUpdate, corr string
 		}
 		return w.callback(ctx, u, to, actor, corr)
 	case UpdateCommand, UpdateText, UpdateOther:
-		if text, code := noteText(u.Note); text != "" {
+		if text, code := noteText(u.Note); code != "" {
+			if text == "" {
+				return outcome{code: code}
+			}
 			return w.reply(ctx, to, text, code)
 		}
 		if u.Kind == UpdateCommand {
@@ -318,6 +323,10 @@ func noteText(note string) (string, string) {
 		return msgUnknown, note
 	case NoteNoOpenReply:
 		return msgNoOpenReply, note
+	case NoteUnsupportedMedia:
+		return msgUnsupportedMedia, note
+	case NoteAlbumJoined:
+		return "", note
 	}
 	return msgHint, note
 }
@@ -674,6 +683,9 @@ func (w *InboxWorker) freeText(ctx context.Context, u InboundUpdate, to ChatRef,
 	nonce := strings.TrimSpace(u.Args)
 	if strings.HasPrefix(nonce, templateReplyPrefix) {
 		return w.reportTemplateReply(ctx, u, to)
+	}
+	if strings.HasPrefix(nonce, AssistantPhotoPrefix) {
+		return w.assistantPhoto(ctx, u, to, actor, corr)
 	}
 	if strings.HasPrefix(nonce, AssistantTextPrefix) {
 		return w.workflowOrAssistant(ctx, u, to, actor, corr)

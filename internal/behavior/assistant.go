@@ -37,9 +37,12 @@ import (
 // the text and queues an assistant job; one assistant goroutine waits for
 // the model, so a slow model never holds up other Telegram updates.
 
-// AssistantTextPrefix marks an UpdateText whose Args is an AssistantInbox
-// key (never the text itself).
-const AssistantTextPrefix = "assistant:"
+// AssistantTextPrefix and AssistantPhotoPrefix mark an UpdateText whose Args
+// is an AssistantInbox key (never owner content or Telegram file IDs).
+const (
+	AssistantTextPrefix  = "assistant:"
+	AssistantPhotoPrefix = "assistant_photo:"
+)
 
 const (
 	// assistantMaxTokens bounds one model step's output (the API needs a
@@ -191,6 +194,7 @@ type AssistantInbox struct {
 type assistantEntry struct {
 	workspaceID string
 	text        string
+	photo       *assistantPhotoEntry
 	expires     time.Time
 }
 
@@ -211,19 +215,9 @@ func (b *AssistantInbox) stageUntil(workspaceID, text string, now, expires time.
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for k, e := range b.entries {
-		if !now.Before(e.expires) {
-			delete(b.entries, k)
-		}
-	}
+	b.pruneAssistantEntries(now)
 	if len(b.entries) >= assistantInboxMax {
-		var oldest string
-		for k, e := range b.entries {
-			if oldest == "" || e.expires.Before(b.entries[oldest].expires) {
-				oldest = k
-			}
-		}
-		delete(b.entries, oldest)
+		b.dropOldestAssistantEntry()
 	}
 	b.entries[key] = assistantEntry{workspaceID: workspaceID, text: text, expires: expires}
 	return key, nil
@@ -425,7 +419,7 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		routerErr   string
 		answered    bool
 	)
-	if job.tier != assistantTierDeep && job.replyContext == "" && a.FastModel != "" {
+	if job.tier == "" && job.replyContext == "" && a.FastModel != "" {
 		if jp, ok := p.(domain.JSONProvider); ok && lastAssistantAsked(prior) {
 			route = routeWorkFollowup
 		} else if ok {
@@ -623,7 +617,8 @@ type assistantJob struct {
 	// of the hub message the owner replied to (a notice); it is added even
 	// with a workflow target.
 	replyContext string
-	tier         string // "" lets the router decide; assistantTierDeep is /deep
+	tier         string // "" lets the router decide; work and deep skip it
+	replySuffix  string // fixed hub text appended after the model answer
 	queued       time.Time
 }
 
@@ -636,7 +631,11 @@ func (w *InboxWorker) assistant(ctx context.Context, u InboundUpdate, to ChatRef
 	if a == nil || a.Models == nil {
 		return w.reply(ctx, to, msgHint, "")
 	}
-	text, ok := a.Inbox.take(u.WorkspaceID, strings.TrimPrefix(strings.TrimSpace(u.Args), AssistantTextPrefix), w.now())
+	key, staged := strings.CutPrefix(strings.TrimSpace(u.Args), AssistantTextPrefix)
+	if !staged {
+		return w.reply(ctx, to, msgAssistantGone, "assistant_text_gone")
+	}
+	text, ok := a.Inbox.take(u.WorkspaceID, key, w.now())
 	if !ok {
 		return w.reply(ctx, to, msgAssistantGone, "assistant_text_gone")
 	}
@@ -777,6 +776,9 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 			return outcome{code: "assistant_answer"}
 		}
 		return w.reply(ctx, to, msgAssistantNotUnderstood, "assistant_empty")
+	}
+	if job.replySuffix != "" {
+		text += "\n\n" + job.replySuffix
 	}
 	if res.cut {
 		text += msgAssistantCut

@@ -45,9 +45,12 @@ const (
 	assistantRouterTimeout = 20 * time.Second
 )
 
-// Assistant job tiers: "" lets the router decide; assistantTierDeep runs the
-// turn on assistant_deep_model without the router (/deep).
-const assistantTierDeep = "deep"
+// Assistant job tiers: "" lets the router decide. Work and deep skip it and
+// run their model directly.
+const (
+	assistantTierWork = "work"
+	assistantTierDeep = "deep"
+)
 
 // assistantRouterSystem is the router's fixed system prompt.
 const assistantRouterSystem = `You are the first-pass router of Nexus-Hub's Telegram assistant. Nexus-Hub is a self-hosted hub that watches the owner's work tools (ClickUp, GitHub, Telegram) and runs their behaviors and workflows. You see the owner's newest message and some earlier context. You have no tools and no access to any hub or workspace data.

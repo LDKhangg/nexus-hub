@@ -156,11 +156,13 @@ const (
 
 // Note codes on an inbound update say why content was not kept.
 const (
-	NoteArgsTooLong = "args_too_long" // command arguments over 512 characters
-	NoteTextTooLong = "text_too_long" // a free-text reply over 4000 characters
-	NoteBadCommand  = "bad_command"   // text starting with "/" that is not a command name
-	NoteNoOpenReply = "no_open_reply" // a reply to a message that waits for no answer
-	NoteBadCallback = "bad_callback"  // callback data that is not engine data
+	NoteArgsTooLong      = "args_too_long"
+	NoteTextTooLong      = "text_too_long"
+	NoteBadCommand       = "bad_command"
+	NoteNoOpenReply      = "no_open_reply"
+	NoteBadCallback      = "bad_callback"
+	NoteAlbumJoined      = "album_joined"
+	NoteUnsupportedMedia = "unsupported_media"
 )
 
 // Behavior is a behavior and its current draft.
