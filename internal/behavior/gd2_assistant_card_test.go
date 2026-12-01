@@ -3,6 +3,7 @@ package behavior
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -47,6 +48,32 @@ func TestGD2RecentCardNewestFiveTitlesAndState(t *testing.T) {
 	}
 	if card.Workflows[0].Title != "86task7 · first title" || card.Workflows[0].State != string(workflow.StateRunning) || card.LastRef != "WF-7" {
 		t.Fatalf("first=%+v last=%q", card.Workflows[0], card.LastRef)
+	}
+}
+
+// R2 regression: workflow instructions cannot put secret-shaped values in
+// either form of the recent-state card.
+func TestGD2RecentCardRedactsSecretFromFirstInstruction(t *testing.T) {
+	secret := "ghp_abcdefghijklmnopqrstuvwxyz123456"
+	r := &phase6BReader{details: map[int64]workflow.ExecutionDetail{
+		1: phase6BDetail(1, p4WS, workflow.StateRunning),
+	}}
+	c := &gd2CardConversations{phase6BConversations: &phase6BConversations{
+		conversation: workflow.Conversation{ID: 77, WorkspaceID: p4WS},
+		bound:        []int64{1},
+		instructions: map[int64][]workflow.Instruction{
+			1: {{WorkspaceID: p4WS, ExecutionID: 1, Version: 1, Text: "fix login with " + secret}},
+		},
+	}}
+	w := NewInboxWorker(InboxDeps{Workflows: r, Conversations: c}, InboxSettings{})
+	card, err := w.buildRecentCard(context.Background(), InboundUpdate{WorkspaceID: p4WS}, 77, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]string{"text": card.Text(), "line": card.Line()} {
+		if strings.Contains(got, secret) || !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("%s=%q", name, got)
+		}
 	}
 }
 
@@ -97,6 +124,32 @@ func TestGD2RecentCardSanitizesAndBoundsWholeLines(t *testing.T) {
 	}
 	if !strings.Contains(line, "last: WF-999") || !strings.Contains(line, "topic task: 86topic") {
 		t.Fatalf("line lost fixed fields: %q", line)
+	}
+}
+
+// R4 regression: router lines keep every displayed workflow reference and
+// report the same number of clarification candidates under the byte cap.
+func TestGD2RecentCardRouterLineKeepsLongTitleRefs(t *testing.T) {
+	for _, count := range []int{2, 5} {
+		t.Run(fmt.Sprintf("%d workflows", count), func(t *testing.T) {
+			card := recentCard{}
+			for i := 1; i <= count; i++ {
+				card.Workflows = append(card.Workflows, cardWorkflow{
+					Ref:   workflow.FormatRef(int64(i)),
+					Title: strings.Repeat("ữ", 60),
+					State: string(workflow.StateRunning),
+				})
+			}
+			line, candidates := card.routerLine()
+			if len(line) > recentCardLineBytes || candidates != count || card.Line() != line {
+				t.Fatalf("bytes=%d candidates=%d line=%q", len(line), candidates, line)
+			}
+			for _, item := range card.Workflows {
+				if !strings.Contains(line, item.Ref) {
+					t.Fatalf("line lost %s: %q", item.Ref, line)
+				}
+			}
+		})
 	}
 }
 

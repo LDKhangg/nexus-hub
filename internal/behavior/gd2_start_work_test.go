@@ -104,6 +104,30 @@ func TestGD2StartWorkInferredTargetProposesBoundedConfirmation(t *testing.T) {
 	}
 }
 
+// R1 regression: inferred-start confirmation redacts secrets while the
+// approval keeps the original request needed to start the workflow.
+func TestGD2StartWorkProposalRedactsSecretAndPreservesRequest(t *testing.T) {
+	e := newB2Env("acme/api")
+	ap := gd2WireApprovals(e)
+	tt := e.turn(0)
+	tt.ownerText = "làm việc này giúp mình"
+	secret := "ghp_abcdefghijklmnopqrstuvwxyz123456"
+	request := "fix login with " + secret
+	m, text, isErr := e.startTool(tt, map[string]any{"request": request, "repo": "acme/api"})
+	if isErr || m["status"] != "proposed" || e.st.callCount() != 0 {
+		t.Fatalf("result=%q calls=%d", text, e.st.callCount())
+	}
+	confirmation := e.m.last(t).Text
+	if !strings.HasPrefix(confirmation, "Em hiểu: ") || !strings.HasSuffix(confirmation, " — acme/api") || strings.Contains(confirmation, secret) || !strings.Contains(confirmation, "[REDACTED]") {
+		t.Fatalf("confirmation=%q", confirmation)
+	}
+	a := gd2OnlyApproval(t, ap)
+	var payload assistantPayload
+	if json.Unmarshal(a.Payload, &payload) != nil || payload.Request != request || payload.Repo != "acme/api" {
+		t.Fatalf("approval payload=%+v", payload)
+	}
+}
+
 func TestGD2StartWorkApprovalStartsExactlyOnce(t *testing.T) {
 	e := newB2Env("acme/api")
 	ap := gd2WireApprovals(e)
