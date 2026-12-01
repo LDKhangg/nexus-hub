@@ -203,6 +203,8 @@ func (w *InboxWorker) workflowControlCommand(ctx context.Context, u InboundUpdat
 			return out
 		}
 		return w.workflowList(ctx, u, to)
+	case "/progress":
+		return w.progressCommand(ctx, u, to)
 	case "/note":
 		if args == "" {
 			return w.reply(ctx, to, "Cú pháp: /note [WF-id] <nội dung>", "usage")
@@ -535,14 +537,15 @@ func (w *InboxWorker) workflowList(ctx context.Context, u InboundUpdate, to Chat
 }
 
 func (w *InboxWorker) workflowStatus(ctx context.Context, u InboundUpdate, to ChatRef, id int64) outcome {
-	r := w.workflowReader()
-	if r == nil {
+	facts, err := w.loadProgressFacts(ctx, u.WorkspaceID, id)
+	if errors.Is(err, ErrNotAvailable) {
 		return w.reply(ctx, to, msgNotAvailable, "not_available")
 	}
-	d, err := r.GetExecutionDetail(ctx, u.WorkspaceID, id)
 	if err != nil {
 		return w.reply(ctx, to, msgNotFound, "not_found")
 	}
+	r := w.workflowReader()
+	d := facts.detail
 	lines := []string{fmt.Sprintf("%s · %s · %s", workflow.FormatRef(id), oneLine(d.BehaviorName, 60), d.State)}
 	if line := w.localJobLine(ctx, u.WorkspaceID, id); line != "" {
 		lines = append(lines, line)
@@ -551,8 +554,8 @@ func (w *InboxWorker) workflowStatus(ctx context.Context, u InboundUpdate, to Ch
 		lines = append(lines, "Bước hiện tại: "+d.LiveJob.StepKey)
 	}
 	if w.d.OrchestratorPlans != nil && d.References.SourceKind == orchestrator.WorkflowSourceOrchestratedTask {
-		steps, err := r.ListSteps(ctx, u.WorkspaceID, id)
-		if err != nil {
+		steps := facts.steps
+		if facts.stepsErr != nil {
 			steps = nil
 		}
 		lines = append(lines, w.orchestratedStatusLines(ctx, u.WorkspaceID, d, steps)...)

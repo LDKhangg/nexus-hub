@@ -462,7 +462,7 @@ func (w *InboxWorker) command(ctx context.Context, u InboundUpdate, to ChatRef, 
 		return w.commentCommand(ctx, u, to, actor, corr)
 	case "/retry":
 		reply, err = w.retryCommand(hctx, u, args)
-	case "/status", "/list", "/cancel", "/resume", "/note":
+	case "/status", "/list", "/progress", "/cancel", "/resume", "/note":
 		return w.workflowControlCommand(hctx, u, to, actor, corr)
 	default:
 		reply, err = w.d.Commands.TriggerCommand(hctx, CommandRequest{
@@ -486,7 +486,7 @@ func (w *InboxWorker) helpText(ctx context.Context, workspaceID string) string {
 	b.WriteString("/template <kind> [reset]: mẫu báo cáo\n")
 	b.WriteString("/undo <run id>: hoàn tác một lần chạy")
 	b.WriteString("\n/contacts [tìm kiếm]: danh bạ\n/alias <platform:id> <tên>: đặt tên")
-	b.WriteString("\n/status [WF-id]: trạng thái workflow\n/list: workflow đang hoạt động")
+	b.WriteString("\n/status [WF-id]: trạng thái workflow\n/list: workflow đang hoạt động\n/progress [WF-id]: tiến độ")
 	b.WriteString("\n/worker [enroll|list|revoke <tên>]: máy local làm việc")
 	b.WriteString("\n/quota: hạn mức Claude và chi phí API")
 	b.WriteString("\n/task [TASK-ID] <yêu cầu>: giao việc cho máy local\n/retry [WF-id]: thử lại việc của máy local")

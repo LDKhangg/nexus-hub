@@ -452,6 +452,16 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 			case d.intent == routeClarify:
 				res = assistantTurnResult{text: d.reply, model: a.FastModel, usage: usage}
 				route, answered, routerRan = routeClarify, true, false
+			case d.intent == routeProgress:
+				if text, clarify, ok := w.assistantProgressText(ctx, job, card, conversation.ID); ok {
+					res = assistantTurnResult{text: text}
+					route, answered = routeProgress, true
+					if clarify {
+						route = routeClarify
+					}
+				} else {
+					route = routeWork
+				}
 			case d.route == routeAnswer:
 				// The fast call is the final answer: its usage is the
 				// turn's, not a separate router line.
