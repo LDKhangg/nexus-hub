@@ -108,31 +108,39 @@ func (w *InboxWorker) replyTaskID(ctx context.Context, u InboundUpdate) (string,
 // workflow executions (for example a notice): the executions bound to the
 // message must name exactly one task. ok is false otherwise.
 func MessageTaskID(ctx context.Context, store workflow.ConversationStore, workspaceID, integrationID string, chatID, messageID int64) (string, bool) {
+	task, ok, _ := messageTaskID(ctx, store, workspaceID, integrationID, chatID, messageID)
+	return task, ok
+}
+
+func messageTaskID(ctx context.Context, store workflow.ConversationStore, workspaceID, integrationID string, chatID, messageID int64) (string, bool, error) {
 	lister, ok := store.(workflow.ResourceLister)
 	if !ok || messageID <= 0 || chatID == 0 || integrationID == "" {
-		return "", false
+		return "", false, nil
 	}
 	ids, err := store.ExecutionsByResource(ctx, workspaceID, "telegram.message", workflow.TelegramMessageRef(integrationID, chatID, messageID))
-	if err != nil || len(ids) == 0 || len(ids) > maxMessageExecutions {
-		return "", false
+	if err != nil {
+		return "", false, err
+	}
+	if len(ids) == 0 || len(ids) > maxMessageExecutions {
+		return "", false, nil
 	}
 	task := ""
 	for _, id := range ids {
 		resources, err := lister.ListResources(ctx, workspaceID, id)
 		if err != nil {
-			return "", false
+			return "", false, err
 		}
 		for _, res := range resources {
 			if res.Kind != resourceClickUpTsk || !taskIDRe.MatchString(res.ExternalID) {
 				continue
 			}
 			if task != "" && task != res.ExternalID {
-				return "", false
+				return "", false, nil
 			}
 			task = res.ExternalID
 		}
 	}
-	return task, task != ""
+	return task, task != "", nil
 }
 
 // ReplyTasks tells the Telegram handler whether a reply's target is a hub

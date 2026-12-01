@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,12 +98,18 @@ func (a *Anthropic) GenerateWithTools(ctx context.Context, req *domain.ToolReque
 	}
 	for i, t := range req.Turns {
 		var blocks []anthropic.ContentBlockParamUnion
+		if len(t.Images) > 0 && t.Role != domain.UserRole {
+			return nil, domain.ErrImagesUnsupported
+		}
 		for j, r := range t.Results {
 			block := anthropic.NewToolResultBlock(r.CallID, r.Content, r.IsError)
 			if req.CacheHistory && i == len(req.Turns)-1 && t.Text == "" && j == len(t.Results)-1 {
 				block.OfToolResult.CacheControl = anthropic.NewCacheControlEphemeralParam()
 			}
 			blocks = append(blocks, block)
+		}
+		for _, image := range t.Images {
+			blocks = append(blocks, anthropic.NewImageBlockBase64(image.MediaType, base64.StdEncoding.EncodeToString(image.Data)))
 		}
 		if t.Text != "" {
 			block := anthropic.NewTextBlock(t.Text)

@@ -67,11 +67,21 @@ type ToolResult struct {
 	IsError         bool
 }
 
+// ImagePart is one bounded image attached to a user turn.
+type ImagePart struct {
+	MediaType string
+	Data      []byte
+}
+
+// ErrImagesUnsupported reports that a provider cannot accept image turns.
+var ErrImagesUnsupported = errors.New("llm: provider does not accept images")
+
 // Turn is one conversation turn: user text and/or tool results, or
 // assistant text and/or tool calls.
 type Turn struct {
 	Role    Role
 	Text    string
+	Images  []ImagePart
 	Calls   []ToolCall
 	Results []ToolResult
 }

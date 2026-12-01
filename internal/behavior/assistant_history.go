@@ -41,6 +41,7 @@ const (
 
 type assistantExchange struct {
 	question, answer string
+	photos           []PhotoRef
 }
 
 func (e assistantExchange) size() int { return len(e.question) + len(e.answer) }
@@ -96,6 +97,14 @@ func (a *Assistant) threadHistoryFor(workspaceID, integrationID string, chatID, 
 	return h, false
 }
 
+func (a *Assistant) threadHistoryForExisting(u InboundUpdate) []PhotoRef {
+	if a == nil {
+		return nil
+	}
+	h, _ := a.threadHistoryFor(u.WorkspaceID, u.IntegrationID, u.ChatID, u.ThreadID)
+	return h.latestPhotos()
+}
+
 func (h *assistantHistory) setSummary(summary string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -104,9 +113,17 @@ func (h *assistantHistory) setSummary(summary string) {
 
 // add keeps one exchange and trims the oldest ones over the caps.
 func (h *assistantHistory) add(question, answer string) {
+	h.addWithPhotos(question, answer, nil)
+}
+
+func (h *assistantHistory) addWithPhotos(question, answer string, photos []PhotoRef) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.exchanges = append(h.exchanges, assistantExchange{question: question, answer: capRunes(answer, assistantHistoryAnswerRunes)})
+	h.exchanges = append(h.exchanges, assistantExchange{
+		question: question,
+		answer:   capRunes(answer, assistantHistoryAnswerRunes),
+		photos:   append([]PhotoRef(nil), photos...),
+	})
 	for len(h.exchanges) > assistantHistoryTurns || (len(h.exchanges) > 1 && h.messageBytes() > assistantHistoryBytes) {
 		old := h.exchanges[0]
 		h.exchanges = h.exchanges[1:]
@@ -148,7 +165,20 @@ func fitAssistantExchange(e assistantExchange, budget int) assistantExchange {
 	return assistantExchange{
 		question: truncateAssistantBytes(e.question, qLimit),
 		answer:   truncateAssistantBytes(e.answer, aLimit),
+		photos:   append([]PhotoRef(nil), e.photos...),
 	}
+}
+
+// latestPhotos returns the newest kept exchange that has photo references.
+func (h *assistantHistory) latestPhotos() []PhotoRef {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := len(h.exchanges) - 1; i >= 0; i-- {
+		if len(h.exchanges[i].photos) > 0 {
+			return append([]PhotoRef(nil), h.exchanges[i].photos...)
+		}
+	}
+	return nil
 }
 
 func truncateAssistantBytes(s string, limit int) string {

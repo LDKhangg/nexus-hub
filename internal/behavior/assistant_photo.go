@@ -4,11 +4,15 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/LDKhangg/nexus-hub/internal/domain"
 )
 
 const (
 	assistantAlbumWindow = 2 * time.Second
 	assistantPhotoMax    = 4
+	assistantPhotoBytes  = 5 * 1024 * 1024
+	assistantPhotoFetch  = 20 * time.Second
 )
 
 // PhotoRef is the bounded Telegram reference retained for one assistant turn.
@@ -33,6 +37,26 @@ type stagedAssistantPhoto struct {
 	caption string
 	photos  []PhotoRef
 	dropped int
+}
+
+func (w *InboxWorker) fetchAssistantPhotos(ctx context.Context, to ChatRef, refs []PhotoRef) []domain.ImagePart {
+	fetcher, ok := w.d.Messenger.(PhotoFetcher)
+	if !ok {
+		return nil
+	}
+	images := make([]domain.ImagePart, 0, len(refs))
+	for _, ref := range refs {
+		if ref.FileID == "" {
+			continue
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, assistantPhotoFetch)
+		data, mediaType, err := fetcher.FetchPhoto(fetchCtx, to, ref.FileID, assistantPhotoBytes)
+		cancel()
+		if err == nil && len(data) > 0 && mediaType != "" {
+			images = append(images, domain.ImagePart{MediaType: mediaType, Data: data})
+		}
+	}
+	return images
 }
 
 // StageAssistantPhoto keeps one photo or joins it to an album staged during
@@ -154,6 +178,36 @@ func (w *InboxWorker) assistantPhoto(ctx context.Context, u InboundUpdate, to Ch
 	if !ok {
 		return w.reply(ctx, to, msgAssistantGone, "assistant_photo_gone")
 	}
+	// Resolve reply context before consuming the staged photos, so storage
+	// retries leave the album available.
+	link, linked, err := lookupReplyComment(ctx, w.d.CommentLinks, u.WorkspaceID, u.IntegrationID, u.ChatID, u.ReplyToMessageID)
+	if err != nil {
+		if u.Attempts < w.settings.MaxAttempts {
+			return outcome{code: "storage", retry: true}
+		}
+		a.Inbox.takePhoto(ctx, u.WorkspaceID, key, w.now())
+		return w.reply(ctx, to, msgFailed, "comment_link_unreadable")
+	}
+	replyContext := ""
+	workflowID := int64(0)
+	if linked {
+		replyContext = replyCommentContext(link.TaskID)
+	} else {
+		taskID, taskReply, taskErr := messageTaskID(ctx, w.d.Conversations, u.WorkspaceID, u.IntegrationID, u.ChatID, u.ReplyToMessageID)
+		if taskErr != nil {
+			if u.Attempts < w.settings.MaxAttempts {
+				return outcome{code: "storage", retry: true}
+			}
+			a.Inbox.takePhoto(ctx, u.WorkspaceID, key, w.now())
+			return w.reply(ctx, to, msgFailed, "reply_task_unreadable")
+		}
+		if taskReply {
+			replyContext = replyTaskContext(taskID)
+			if id, resolved := w.resolveWorkflowTarget(ctx, u, 0); resolved && w.workflowTerminal(ctx, u.WorkspaceID, id) {
+				workflowID = id
+			}
+		}
+	}
 	photo, found, err := a.Inbox.takePhoto(ctx, u.WorkspaceID, key, w.now())
 	if err != nil {
 		return outcome{code: "assistant_photo_wait", retry: true}
@@ -165,16 +219,37 @@ func (w *InboxWorker) assistantPhoto(ctx context.Context, u InboundUpdate, to Ch
 	if photo.caption != "" {
 		lines = append(lines, photo.caption)
 	}
+	fetcher, canFetch := w.d.Messenger.(PhotoFetcher)
+	images := make([]domain.ImagePart, 0, len(photo.photos))
+	unreadable := 0
 	for _, ref := range photo.photos {
-		marker := "[ảnh]"
-		if ref.FileID == "" {
-			marker = "[ảnh không đọc được]"
+		if !canFetch || ref.FileID == "" {
+			lines = append(lines, "[ảnh không đọc được]")
+			unreadable++
+			continue
 		}
-		lines = append(lines, marker)
+		fetchCtx, cancel := context.WithTimeout(ctx, assistantPhotoFetch)
+		data, mediaType, fetchErr := fetcher.FetchPhoto(fetchCtx, to, ref.FileID, assistantPhotoBytes)
+		cancel()
+		if fetchErr != nil || len(data) == 0 || mediaType == "" {
+			lines = append(lines, "[ảnh không đọc được]")
+			unreadable++
+			continue
+		}
+		images = append(images, domain.ImagePart{MediaType: mediaType, Data: data})
+		lines = append(lines, "[ảnh]")
 	}
-	job := assistantJob{u: u, to: to, actor: actor, corr: corr, text: strings.Join(lines, "\n"), tier: assistantTierWork}
+	job := assistantJob{
+		u: u, to: to, actor: actor, corr: corr, text: strings.Join(lines, "\n"), tier: assistantTierWork,
+		workflowID: workflowID, replyContext: replyContext, images: images, photos: photo.photos,
+	}
+	var suffix []string
 	if photo.dropped > 0 {
-		job.replySuffix = "Em chỉ đọc 4 ảnh đầu."
+		suffix = append(suffix, "Em chỉ đọc 4 ảnh đầu.")
 	}
+	if unreadable > 0 {
+		suffix = append(suffix, "Có ảnh em không đọc được.")
+	}
+	job.replySuffix = strings.Join(suffix, " ")
 	return w.queueAssistantJob(ctx, job)
 }

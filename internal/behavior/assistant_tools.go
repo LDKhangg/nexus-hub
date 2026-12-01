@@ -30,18 +30,19 @@ var assistantRefRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$`)
 
 // Tool names offered to the model.
 const (
-	toolContactsSearch  = "contacts_search"
-	toolRunsRecent      = "runs_recent"
-	toolRunTrace        = "run_trace"
-	toolReportPrefs     = "report_prefs"
-	toolReportTemplate  = "report_template"
-	toolWorkflowList    = "workflow_list"
-	toolWorkflowShow    = "workflow_show"
-	toolWorkflowHistory = "workflow_history"
-	toolWorkflowJobs    = "workflow_jobs"
-	toolWorkflowNote    = "workflow_note"
-	toolOpenTaskTopic   = "open_task_topic"
-	toolStartTaskName   = "start_task"
+	toolContactsSearch   = "contacts_search"
+	toolRunsRecent       = "runs_recent"
+	toolRunTrace         = "run_trace"
+	toolReportPrefs      = "report_prefs"
+	toolReportTemplate   = "report_template"
+	toolWorkflowList     = "workflow_list"
+	toolWorkflowShow     = "workflow_show"
+	toolWorkflowHistory  = "workflow_history"
+	toolWorkflowJobs     = "workflow_jobs"
+	toolWorkflowNote     = "workflow_note"
+	toolOpenTaskTopic    = "open_task_topic"
+	toolStartTaskName    = "start_task"
+	toolViewRecentImages = "view_recent_images"
 
 	toolContactAlias   = "contact_alias"
 	toolReportStyle    = "report_style"
@@ -134,8 +135,13 @@ var startTaskTool = domain.ToolDef{Name: toolStartTaskName,
 		"Use it when the owner asks to do, investigate or fix something on a ClickUp task or registered repo. " +
 		"The task is a task ID, a custom task ID such as FC-6583, or a ClickUp task URL; it may be left out inside a task topic. " +
 		"A registered owner/repo is enough without a task. The hub may ask the owner to confirm an inferred target with Làm/Huỷ. " +
+		"When images are relevant, request must describe each image in text, including visible error text verbatim, the screen or page, and the wrong behavior. " +
 		"After status proposed, tell the owner to tap Làm and never say the work started. The result otherwise has a status and workflow ID (WF-n).",
 	InputSchema: toolSchema(`"request":{"type":"string","description":"what the owner wants done, in the owner's words"},"task":{"type":"string","description":"task ID, custom task ID or ClickUp task URL; optional inside a task topic"},"repo":{"type":"string","description":"registered owner/repo, optional"}`, "request")}
+
+var viewRecentImagesTool = domain.ToolDef{Name: toolViewRecentImages,
+	Description: "Load the images from the newest kept photo exchange into the next model request of this turn. Use only when those recent images are needed.",
+	InputSchema: toolSchema(``)}
 
 // topicToolAvailable reports whether open_task_topic is offered for u: the
 // topics feature is wired and the chat is a forum-capable supergroup.
@@ -155,6 +161,9 @@ func (w *InboxWorker) assistantToolDefsFor(u InboundUpdate) []domain.ToolDef {
 	}
 	if w.draftToolAvailable() {
 		out = append(out, draftClickUpCommentTool)
+	}
+	if w.d.Assistant != nil && len(w.d.Assistant.threadHistoryForExisting(u)) > 0 {
+		out = append(out, viewRecentImagesTool)
 	}
 	return out
 }
@@ -217,14 +226,16 @@ func (w *InboxWorker) assistantToolDefs() []domain.ToolDef {
 
 // assistantToolTurn is the state of one turn's tool calls.
 type assistantToolTurn struct {
-	u          InboundUpdate
-	to         ChatRef
-	actor      string
-	corr       string
-	ownerText  string
-	workflowID int64
-	proposals  int
-	proposed   map[string]bool // action|resource already proposed this turn
+	u            InboundUpdate
+	to           ChatRef
+	actor        string
+	corr         string
+	ownerText    string
+	workflowID   int64
+	proposals    int
+	proposed     map[string]bool // action|resource already proposed this turn
+	recentPhotos []PhotoRef
+	loadedImages []domain.ImagePart
 }
 
 // toolArgs is a tool call's validated input object.
@@ -340,6 +351,13 @@ func (w *InboxWorker) runAssistantTool(ctx context.Context, tt *assistantToolTur
 		text, isErr = w.toolStartTask(hctx, tt, args)
 	case toolDraftClickUpComment:
 		text, isErr = w.toolDraftComment(hctx, tt, args)
+	case toolViewRecentImages:
+		if len(args) != 0 {
+			text, isErr = toolErr(errToolArgs)
+			break
+		}
+		tt.loadedImages = w.fetchAssistantPhotos(hctx, tt.to, tt.recentPhotos)
+		text = fmt.Sprintf("loaded %d images", len(tt.loadedImages))
 	case toolContactAlias, toolReportStyle, toolWorkflowCancel, toolWorkflowResume, toolWorkflowRetry:
 		// The confirmation is sent with the turn's context, not the
 		// handler timeout, like a reply.
