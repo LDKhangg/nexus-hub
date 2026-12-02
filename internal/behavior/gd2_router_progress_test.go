@@ -42,6 +42,25 @@ func gd2NoWork(t *testing.T, e *p4Env, m *p6aModel) {
 	}
 }
 
+func gd2P10Clarification(t *testing.T, e *p4Env, m *p6aModel, out outcome) {
+	t.Helper()
+	if out.code != "workflow_target" || len(m.toolReqs) != 0 || len(m.plainReqs) != 0 {
+		t.Fatalf("out=%+v work model calls: tools=%d plain=%d", out, len(m.toolReqs), len(m.plainReqs))
+	}
+	c := e.w.d.Conversations.(*phase6BConversations)
+	for id, instructions := range c.instructions {
+		if len(instructions) != 0 {
+			t.Fatalf("workflow %d stored instructions: %+v", id, instructions)
+		}
+	}
+	for _, sent := range e.msg.texts() {
+		if sent == "Chọn workflow cần xử lý:" {
+			return
+		}
+	}
+	t.Fatalf("P10 clarification not sent: %q", e.msg.texts())
+}
+
 // TC-35 (REQ-10): explicit and single targets render the checklist, two open
 // workflows ask one question naming both, an unknown WF gets the not-found text.
 func TestGD2ProgressIntentTargets(t *testing.T) {
@@ -154,35 +173,35 @@ func TestGD2ProgressActionRequestsNotSwallowed(t *testing.T) {
 
 	t.Run("action request with two active references", func(t *testing.T) {
 		e, m, _ := gd2ProgressEnv(t, 12, 13)
-		e.say(t, "WF-12 xong chưa, làm WF-13 giúp anh")
+		out := e.say(t, "WF-12 xong chưa, làm WF-13 giúp anh")
 		for _, sent := range e.msg.texts() {
 			if strings.HasPrefix(sent, "WF-12 · review\n") || strings.HasPrefix(sent, "WF-13 · review\n") {
 				t.Fatalf("action request became progress view: %q", sent)
 			}
 		}
-		gd2NoWork(t, e, m)
+		gd2P10Clarification(t, e, m, out)
 	})
 
 	t.Run("second work completion with two active references", func(t *testing.T) {
 		e, m, _ := gd2ProgressEnv(t, 12, 13)
-		e.say(t, "WF-12 xong chưa, làm xong WF-13 giúp anh")
+		out := e.say(t, "WF-12 xong chưa, làm xong WF-13 giúp anh")
 		for _, sent := range e.msg.texts() {
 			if strings.HasPrefix(sent, "WF-12 · review\n") || strings.HasPrefix(sent, "WF-13 · review\n") {
 				t.Fatalf("action request became progress view: %q", sent)
 			}
 		}
-		gd2NoWork(t, e, m)
+		gd2P10Clarification(t, e, m, out)
 	})
 
 	t.Run("work start after progress phrase with two active references", func(t *testing.T) {
 		e, m, _ := gd2ProgressEnv(t, 12, 13)
-		e.say(t, "WF-12 xong chưa, chạy WF-13 nha")
+		out := e.say(t, "WF-12 xong chưa, chạy WF-13 nha")
 		for _, sent := range e.msg.texts() {
 			if strings.HasPrefix(sent, "WF-12 · review\n") || strings.HasPrefix(sent, "WF-13 · review\n") {
 				t.Fatalf("action request became progress view: %q", sent)
 			}
 		}
-		gd2NoWork(t, e, m)
+		gd2P10Clarification(t, e, m, out)
 	})
 }
 
