@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,10 +19,11 @@ import (
 )
 
 var (
-	_ behavior.WorkerJobs        = (*WorkerStore)(nil)
-	_ behavior.WorkerLeases      = (*WorkerStore)(nil)
-	_ behavior.WorkerMaintenance = (*WorkerStore)(nil)
-	_ behavior.QuotaRequests     = (*WorkerStore)(nil)
+	_ behavior.WorkerJobs          = (*WorkerStore)(nil)
+	_ behavior.WorkerLeases        = (*WorkerStore)(nil)
+	_ behavior.WorkerFeatureLeases = (*WorkerStore)(nil)
+	_ behavior.WorkerMaintenance   = (*WorkerStore)(nil)
+	_ behavior.QuotaRequests       = (*WorkerStore)(nil)
 )
 
 const (
@@ -416,19 +418,26 @@ func (s *WorkerStore) refreshDevice(ctx context.Context, q *sqlc.Queries, dev pg
 
 // LeaseJob is LeasePoll for a poll that starts now.
 func (s *WorkerStore) LeaseJob(ctx context.Context, device behavior.WorkerDevice) (behavior.WorkerLease, bool, error) {
-	return s.LeasePoll(ctx, device, s.now())
+	return s.LeasePollFeatures(ctx, device, s.now(), nil)
 }
 
 // PollStart returns the store clock's now.
 func (s *WorkerStore) PollStart() time.Time { return s.now() }
 
 func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevice, pollStarted time.Time) (behavior.WorkerLease, bool, error) {
+	return s.LeasePollFeatures(ctx, device, pollStarted, nil)
+}
+
+// LeasePollFeatures gates jobs marked session.v1 on support advertised by the
+// running worker binary, independently of enrollment-time device capabilities.
+func (s *WorkerStore) LeasePollFeatures(ctx context.Context, device behavior.WorkerDevice, pollStarted time.Time, features []string) (behavior.WorkerLease, bool, error) {
 	ids, err := deviceIDs(device)
 	if err != nil {
 		return behavior.WorkerLease{}, false, err
 	}
 	now := s.now()
-	if lease, found, err := s.reissueLease(ctx, ids, now, pollStarted); err != nil || found {
+	sessionFeature := slices.Contains(features, behavior.CapabilitySession)
+	if lease, found, err := s.reissueLease(ctx, ids, now, pollStarted, sessionFeature); err != nil || found {
 		return lease, found, err
 	}
 	s.mu.Lock()
@@ -442,7 +451,10 @@ func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevic
 	} else if !isNoRows(err) {
 		return behavior.WorkerLease{}, false, err
 	}
-	capJSON, err := validateWorkerCaps(device.Capabilities)
+	deviceCaps := slices.DeleteFunc(slices.Clone(device.Capabilities), func(capability string) bool {
+		return capability == behavior.CapabilitySession
+	})
+	capJSON, err := validateWorkerCaps(deviceCaps)
 	if err != nil {
 		return behavior.WorkerLease{}, false, err
 	}
@@ -458,7 +470,7 @@ func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevic
 	q := s.q.WithTx(tx)
 	row, err := q.LeaseWorkerJob(ctx, sqlc.LeaseWorkerJobParams{
 		DeviceID: ids.dev, LeaseTokenHash: hashSecret(token), LeaseExpiresAt: ts(now.Add(behavior.WorkerLeaseDuration)),
-		Now: ts(now), WorkspaceID: ids.ws, Capabilities: capJSON,
+		Now: ts(now), WorkspaceID: ids.ws, Capabilities: capJSON, SessionFeature: sessionFeature,
 	})
 	if err != nil {
 		if isNoRows(err) || isUniqueViolation(err) {
@@ -508,7 +520,7 @@ func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevic
 // because the job is already assigned to this device. RUNNING and CANCELLING
 // jobs are never reissued, and a job is never handed to another device.
 // Only a poll that started after the lease was issued may reissue it (R-5).
-func (s *WorkerStore) reissueLease(ctx context.Context, ids workerDeviceIDs, now, pollStarted time.Time) (behavior.WorkerLease, bool, error) {
+func (s *WorkerStore) reissueLease(ctx context.Context, ids workerDeviceIDs, now, pollStarted time.Time, sessionFeature bool) (behavior.WorkerLease, bool, error) {
 	token, err := randomLeaseToken()
 	if err != nil {
 		return behavior.WorkerLease{}, false, errors.New("lease token generation failed")
@@ -521,7 +533,7 @@ func (s *WorkerStore) reissueLease(ctx context.Context, ids workerDeviceIDs, now
 	q := s.q.WithTx(tx)
 	row, err := q.ReissueWorkerLease(ctx, sqlc.ReissueWorkerLeaseParams{
 		LeaseTokenHash: hashSecret(token), LeaseExpiresAt: ts(now.Add(behavior.WorkerLeaseDuration)),
-		Now: ts(now), WorkspaceID: ids.ws, DeviceID: ids.dev, PollStartedAt: ts(pollStarted),
+		Now: ts(now), WorkspaceID: ids.ws, DeviceID: ids.dev, PollStartedAt: ts(pollStarted), SessionFeature: sessionFeature,
 	})
 	if err != nil {
 		if isNoRows(err) {

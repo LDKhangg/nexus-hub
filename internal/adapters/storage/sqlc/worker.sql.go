@@ -529,7 +529,8 @@ WITH candidate AS (
     SELECT c.id FROM public.worker_jobs c
     WHERE c.workspace_id = $5
       AND c.state = 'WAITING_FOR_WORKER'
-      AND c.required_capabilities <@ $6::jsonb
+      AND (c.required_capabilities - 'session.v1') <@ $6::jsonb
+      AND (NOT (c.required_capabilities ? 'session.v1') OR $7::boolean)
       AND (c.pinned_device_id IS NULL OR c.pinned_device_id = $1)
       AND NOT EXISTS (
           SELECT 1 FROM public.worker_jobs a
@@ -555,6 +556,7 @@ type LeaseWorkerJobParams struct {
 	Now            pgtype.Timestamptz
 	WorkspaceID    pgtype.UUID
 	Capabilities   []byte
+	SessionFeature bool
 }
 
 // Leases the oldest waiting job of the workspace whose required capabilities
@@ -569,6 +571,7 @@ func (q *Queries) LeaseWorkerJob(ctx context.Context, arg LeaseWorkerJobParams) 
 		arg.Now,
 		arg.WorkspaceID,
 		arg.Capabilities,
+		arg.SessionFeature,
 	)
 	var i WorkerJob
 	err := row.Scan(
@@ -998,6 +1001,7 @@ SET lease_token_hash = $1, lease_expires_at = $2,
     leased_at = $3, updated_at = $3
 WHERE workspace_id = $4 AND device_id = $5 AND state = 'LEASED'
   AND leased_at < $6
+  AND (NOT (required_capabilities ? 'session.v1') OR $7::boolean)
 RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
@@ -1008,6 +1012,7 @@ type ReissueWorkerLeaseParams struct {
 	WorkspaceID    pgtype.UUID
 	DeviceID       pgtype.UUID
 	PollStartedAt  pgtype.Timestamptz
+	SessionFeature bool
 }
 
 // Rotates the lease token of the job the device holds in LEASED state, i.e.
@@ -1026,6 +1031,7 @@ func (q *Queries) ReissueWorkerLease(ctx context.Context, arg ReissueWorkerLease
 		arg.WorkspaceID,
 		arg.DeviceID,
 		arg.PollStartedAt,
+		arg.SessionFeature,
 	)
 	var i WorkerJob
 	err := row.Scan(

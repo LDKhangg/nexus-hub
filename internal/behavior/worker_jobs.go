@@ -487,6 +487,12 @@ type WorkerLeases interface {
 	RecordTelemetry(ctx context.Context, device WorkerDevice, t WorkerTelemetry) error
 }
 
+// WorkerFeatureLeases extends polling with features advertised by the worker
+// binary. Features are distinct from device capabilities recorded at enrollment.
+type WorkerFeatureLeases interface {
+	LeasePollFeatures(ctx context.Context, device WorkerDevice, pollStarted time.Time, features []string) (lease WorkerLease, ok bool, err error)
+}
+
 // Worker job change kinds passed to observers.
 const (
 	WorkerChangeLeased          = "leased"

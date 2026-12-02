@@ -80,7 +80,8 @@ WITH candidate AS (
     SELECT c.id FROM public.worker_jobs c
     WHERE c.workspace_id = sqlc.arg(workspace_id)
       AND c.state = 'WAITING_FOR_WORKER'
-      AND c.required_capabilities <@ sqlc.arg(capabilities)::jsonb
+      AND (c.required_capabilities - 'session.v1') <@ sqlc.arg(capabilities)::jsonb
+      AND (NOT (c.required_capabilities ? 'session.v1') OR sqlc.arg(session_feature)::boolean)
       AND (c.pinned_device_id IS NULL OR c.pinned_device_id = sqlc.arg(device_id))
       AND NOT EXISTS (
           SELECT 1 FROM public.worker_jobs a
@@ -112,6 +113,7 @@ SET lease_token_hash = sqlc.arg(lease_token_hash), lease_expires_at = sqlc.arg(l
     leased_at = sqlc.arg(now), updated_at = sqlc.arg(now)
 WHERE workspace_id = sqlc.arg(workspace_id) AND device_id = sqlc.arg(device_id) AND state = 'LEASED'
   AND leased_at < sqlc.arg(poll_started_at)
+  AND (NOT (required_capabilities ? 'session.v1') OR sqlc.arg(session_feature)::boolean)
 RETURNING *;
 
 -- name: UpdateWorkerJobLease :one
