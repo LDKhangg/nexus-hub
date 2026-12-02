@@ -407,6 +407,9 @@ func isProgressQuestion(text string) bool {
 	if text == "" || len([]rune(text)) > 80 {
 		return false
 	}
+	if hasActionRequest(text) {
+		return false
+	}
 	foldedRunes := []rune(foldVietnamese(text))
 	for _, match := range looseRefMatches(string(foldedRunes)) {
 		for i := match.start; i < match.end; i++ {
@@ -430,8 +433,11 @@ func isProgressQuestion(text string) bool {
 	if !found {
 		return false
 	}
-	for _, word := range words {
+	for i, word := range words {
 		if !progressWords[word] {
+			return false
+		}
+		if word == "lam" && (i+1 == len(words) || (words[i+1] != "toi" && words[i+1] != "den" && words[i+1] != "xong")) {
 			return false
 		}
 	}
