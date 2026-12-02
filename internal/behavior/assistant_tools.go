@@ -150,10 +150,10 @@ var startTaskTool = domain.ToolDef{Name: toolStartTaskName,
 	Description: "Start AI-planned work: the hub plans the request, runs the steps and reports where the owner asked. " +
 		"Use it when the owner asks to do, investigate or fix something on a ClickUp task or registered repo. " +
 		"The task is a task ID, a custom task ID such as FC-6583, or a ClickUp task URL; it may be left out inside a task topic. " +
-		"A registered owner/repo is enough without a task. The hub may ask the owner to confirm an inferred target with Làm/Huỷ. " +
+		"A registered owner/repo is enough without a task. Copy size from the routing card when present. The hub always asks the owner to confirm with Làm/Huỷ. " +
 		"When images are relevant, request must describe each image in text, including visible error text verbatim, the screen or page, and the wrong behavior. " +
 		"After status proposed, tell the owner to tap Làm and never say the work started. The result otherwise has a status and workflow ID (WF-n).",
-	InputSchema: toolSchema(`"request":{"type":"string","description":"what the owner wants done, in the owner's words"},"task":{"type":"string","description":"task ID, custom task ID or ClickUp task URL; optional inside a task topic"},"repo":{"type":"string","description":"registered owner/repo, optional"}`, "request")}
+	InputSchema: toolSchema(`"request":{"type":"string","description":"what the owner wants done, in the owner's words"},"task":{"type":"string","description":"task ID, custom task ID or ClickUp task URL; optional inside a task topic"},"repo":{"type":"string","description":"registered owner/repo, optional"},"size":{"type":"string","enum":["small","medium","large"],"description":"routing card size, when present"}`, "request")}
 
 var viewRecentImagesTool = domain.ToolDef{Name: toolViewRecentImages,
 	Description: "Load the images from the newest kept photo exchange into the next model request of this turn. Use only when those recent images are needed.",

@@ -153,7 +153,7 @@ func (s *WorkerTaskStore) StartLocalTask(ctx context.Context, req behavior.Local
 	if err != nil {
 		return workflow.Execution{}, invalid("integration_id")
 	}
-	if !tenant.ValidRepo(req.Repo) || req.ClickUpTaskID == "" || len(req.ClickUpTaskID) > 64 || len(req.TaskRef) > 64 || req.ChatID == 0 {
+	if !tenant.ValidRepo(req.Repo) || len(req.ClickUpTaskID) > 64 || len(req.TaskRef) > 64 || req.ChatID == 0 {
 		return workflow.Execution{}, invalid("local task")
 	}
 	correlation, err := uuid.NewRandom()

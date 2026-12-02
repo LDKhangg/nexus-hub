@@ -112,12 +112,16 @@ func (r LocalTaskRequest) TriggerKey() string {
 // becomes due shortly after the start so the owner's instruction row is
 // stored before the step reads it.
 func LocalTaskStartRequest(r LocalTaskRequest, versionID int64, correlationID string, now time.Time) workflow.StartRequest {
+	subject := ""
+	if r.ClickUpTaskID != "" {
+		subject = "clickup:task:" + r.ClickUpTaskID
+	}
 	return workflow.StartRequest{
 		WorkspaceID: r.WorkspaceID, VersionID: versionID, TriggerKey: r.TriggerKey(), CorrelationID: correlationID,
 		Definition: LocalTaskDefinition(),
 		References: workflow.References{
 			SourceKind: WorkflowSourceLocalTask, SourceID: fmt.Sprintf("%d:%d", r.ChatID, r.UpdateID),
-			Subject: "clickup:task:" + r.ClickUpTaskID, OperationKey: r.TriggerKey(),
+			Subject: subject, OperationKey: r.TriggerKey(),
 		},
 		At: now.Add(localTaskStartDelay),
 	}

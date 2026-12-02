@@ -23,9 +23,10 @@ import (
 
 const assistantUsage = `usage: assistant route-eval --workspace-id <uuid> [--file cases.txt] [--thread-history none|general|task|wf1|wf2|pr]
   route-eval  run the assistant router prompt on a fixed set of owner messages
-              (the built-in set, or --file: one "<expected>|<history>|<message>"
+              (the built-in set, or --file: one "<expected>[:<size>]|<history>|<message>"
               per line; old "<expected>|<message>" lines use --thread-history;
               expected: answer, work, deep, escalate, start_work or clarify;
+              size: small, medium or large;
               history: none, general, task, wf1, wf2 or pr; # starts a comment)
               and print, per case, the expected and got route, intent, tier,
               router_error and token counts. The reply text is never printed.
@@ -38,6 +39,7 @@ type routeEvalCase struct{ expected, text string }
 type routeEvalInput struct {
 	routeEvalCase
 	history string
+	size    string
 }
 
 // defaultRouteEvalCases covers greetings, thanks, general questions,
@@ -136,7 +138,7 @@ func assistantCommand(ctx context.Context, pool *pgxpool.Pool, args []string, ou
 			caseHistory, _ = behavior.RouteEvalHistory(caseHistoryKind)
 		}
 		res := behavior.EvaluateRouteWithCard(rctx, jp, s.AssistantFastModel, caseHistory, behavior.RouteEvalCard(caseHistoryKind), c.text)
-		match := routeMatches(c.expected, res)
+		match := routeMatchesSize(c.expected, c.size, res)
 		if !match {
 			mismatches++
 		}
@@ -146,7 +148,7 @@ func assistantCommand(ctx context.Context, pool *pgxpool.Pool, args []string, ou
 		inTok += res.Usage.Input
 		outTok += res.Usage.Output
 		if err := enc.Encode(map[string]any{
-			"case": i + 1, "expected": c.expected, "history": caseHistoryKind, "route": res.Route, "intent": res.Intent, "tier": res.Tier, "router_error": res.RouterError,
+			"case": i + 1, "expected": c.expected, "expected_size": c.size, "history": caseHistoryKind, "route": res.Route, "intent": res.Intent, "tier": res.Tier, "size": res.Size, "router_error": res.RouterError,
 			"input_tokens": res.Usage.Input, "output_tokens": res.Usage.Output, "ok": match,
 		}); err != nil {
 			return err
@@ -167,7 +169,14 @@ func assistantCommand(ctx context.Context, pool *pgxpool.Pool, args []string, ou
 // routeMatches compares the expectation with the result; a router failure
 // never matches, so it is visible.
 func routeMatches(expected string, res behavior.RouteEvalResult) bool {
+	return routeMatchesSize(expected, "", res)
+}
+
+func routeMatchesSize(expected, size string, res behavior.RouteEvalResult) bool {
 	if res.RouterError != "" {
+		return false
+	}
+	if size != "" && res.Size != size {
 		return false
 	}
 	if expected == "escalate" {
@@ -214,6 +223,15 @@ func readRouteEvalInputs(path string) ([]routeEvalInput, error) {
 		}
 		exp, text, found := strings.Cut(line, "|")
 		exp, text = strings.ToLower(strings.TrimSpace(exp)), strings.TrimSpace(text)
+		expectedSize := ""
+		if expected, size, hasSize := strings.Cut(exp, ":"); hasSize {
+			exp, expectedSize = strings.TrimSpace(expected), strings.TrimSpace(size)
+			switch expectedSize {
+			case "small", "medium", "large":
+			default:
+				return nil, fmt.Errorf("route-eval: line %d: unknown expected size", n)
+			}
+		}
 		switch exp {
 		case "answer", "work", "deep", "escalate", "start_work", "clarify", "progress":
 		default:
@@ -229,7 +247,7 @@ func readRouteEvalInputs(path string) ([]routeEvalInput, error) {
 		if !found || text == "" || len(text) > 2000 {
 			return nil, fmt.Errorf("route-eval: line %d: needs <expected>|[<history>|]<message> (message up to 2000 bytes)", n)
 		}
-		cases = append(cases, routeEvalInput{routeEvalCase: routeEvalCase{expected: exp, text: text}, history: history})
+		cases = append(cases, routeEvalInput{routeEvalCase: routeEvalCase{expected: exp, text: text}, history: history, size: expectedSize})
 		if len(cases) > 200 {
 			return nil, errors.New("route-eval: at most 200 cases")
 		}

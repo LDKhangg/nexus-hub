@@ -308,6 +308,7 @@ type assistantTurnResult struct {
 	text           string
 	model          string
 	route          string       // the usage log's route label (assistant_router.go)
+	size           string       // router size: none, small, medium or large
 	routerModel    string       // set when a router call ran before the final model
 	routerUsage    domain.Usage // that router call's usage; not in usage
 	routerError    string       // fixed router failure code, "" on success
@@ -324,6 +325,7 @@ type assistantTurnResult struct {
 // fixed-intent router. The open assistant no longer uses them.
 type assistantDecision struct {
 	Intent     string
+	Size       string
 	Args       map[string]string
 	Reply      string
 	Confidence float64
@@ -332,6 +334,7 @@ type assistantDecision struct {
 func parseAssistantDecision(s string) (assistantDecision, error) {
 	type rawDecision struct {
 		Intent     string          `json:"intent"`
+		Size       string          `json:"size"`
 		Args       json.RawMessage `json:"args"`
 		Reply      string          `json:"reply"`
 		Confidence *float64        `json:"confidence"`
@@ -352,7 +355,7 @@ func parseAssistantDecision(s string) (assistantDecision, error) {
 	if !found || !known[strings.TrimSpace(raw.Intent)] || raw.Confidence == nil || *raw.Confidence < 0 || *raw.Confidence > 1 {
 		return assistantDecision{}, errors.New("invalid assistant decision")
 	}
-	d := assistantDecision{Intent: strings.TrimSpace(raw.Intent), Reply: raw.Reply, Confidence: *raw.Confidence, Args: map[string]string{}}
+	d := assistantDecision{Intent: strings.TrimSpace(raw.Intent), Size: strings.TrimSpace(raw.Size), Reply: raw.Reply, Confidence: *raw.Confidence, Args: map[string]string{}}
 	if len(raw.Args) > 0 && string(raw.Args) != "null" {
 		var args map[string]any
 		if json.Unmarshal(raw.Args, &args) != nil {
@@ -381,7 +384,7 @@ func parseAssistantDecision(s string) (assistantDecision, error) {
 // answer. The turn is added to the history only when it succeeds.
 func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistantTurnResult, error) {
 	a := w.d.Assistant
-	res := assistantTurnResult{model: a.Model, route: routeSkip}
+	res := assistantTurnResult{model: a.Model, route: routeSkip, size: "none"}
 	if job.tier == assistantTierDeep {
 		res.model, res.route = a.deepModel(), routeDeep
 	}
@@ -434,7 +437,9 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		routerRan   bool
 		routerErr   string
 		answered    bool
+		routerSize  string
 	)
+	routerSize = "none"
 	if job.tier == "" && job.replyContext == "" && a.FastModel != "" {
 		if jp, ok := p.(domain.JSONProvider); ok && lastAssistantAsked(prior) {
 			route = routeWorkFollowup
@@ -446,6 +451,9 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 			}
 			d, usage, rerr := a.route(ctx, jp, prior, routerText, clarifyCandidates)
 			routerUsage, routerSteps, routerRan = usage, 1, true
+			if rerr == nil {
+				routerSize = d.size
+			}
 			switch {
 			case rerr != nil:
 				route, routerErr = routeWorkFallback, routerErrorCode(rerr)
@@ -480,6 +488,9 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		}
 	}
 	if !answered {
+		if routerRan {
+			ownerText = "size: " + routerSize + "\n" + ownerText
+		}
 		if text := card.Text(); text != "" {
 			ownerText = text + "\n" + ownerText
 		}
@@ -494,6 +505,7 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		}
 	}
 	res.route = route
+	res.size = routerSize
 	res.routerError = routerErr
 	if routerRan {
 		res.routerModel, res.routerUsage = a.FastModel, routerUsage
@@ -646,6 +658,7 @@ type assistantPayload struct {
 	Request        string `json:"request,omitempty"`
 	Task           string `json:"task,omitempty"`
 	Repo           string `json:"repo,omitempty"`
+	Size           string `json:"size,omitempty"`
 }
 
 // assistantJob is one queued assistant request. text is the owner's
@@ -789,6 +802,7 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 	}
 	slog.Info("assistant turn",
 		"route", res.route,
+		"size", res.size,
 		"model", res.model,
 		"steps", res.steps,
 		"input_tokens", res.usage.Input,
@@ -1090,9 +1104,23 @@ func (w *InboxWorker) approveAssistantStartWork(ctx context.Context, u InboundUp
 		text, code := handlerText("", err)
 		return text, code, code == "stale"
 	}
-	exec, status := w.startPlan(ctx, u, ref, repo, request, conversation.ID)
+	direct := (p.Size == "small" || p.Size == "medium") && repo != "" && w.d.LocalTasks != nil
+	var exec workflow.Execution
+	var status string
+	if direct {
+		exec, status = w.startAssistantLocalTask(ctx, u, ref, repo, request, conversation.ID)
+	} else {
+		exec, status = w.startPlan(ctx, u, ref, repo, request, conversation.ID)
+	}
 	if status != "" {
 		return msgAssistantNotDone, status, true
+	}
+	if direct {
+		out := w.reply(ctx, to, workflow.FormatRef(exec.ID)+": đã giao việc cho máy local…", "")
+		if out.code != "" {
+			return msgAssistantDone, out.code, true
+		}
+		return msgAssistantDone, "", true
 	}
 	out := w.reply(ctx, to, workflow.FormatRef(exec.ID)+": đã nhận, đang lập kế hoạch…", "")
 	if out.code != "" {

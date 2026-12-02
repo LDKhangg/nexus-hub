@@ -15,6 +15,7 @@ type RouteEvalResult struct {
 	// Tier is "none" for an answer, else "work" or "deep".
 	Tier        string
 	Intent      string // empty until the router returns an intent
+	Size        string // none, small, medium or large
 	RouterError string // fixed code, "" when the router decided
 	Usage       domain.Usage
 }
@@ -35,7 +36,7 @@ func EvaluateRouteWithCard(ctx context.Context, p domain.JSONProvider, fastModel
 	}
 	d, usage, err := a.route(ctx, p, history, text, RouteEvalCardCandidates(card))
 	if err != nil {
-		return RouteEvalResult{Route: routeWorkFallback, Tier: "work", Intent: routeWork, RouterError: routerErrorCode(err), Usage: usage}
+		return RouteEvalResult{Route: routeWorkFallback, Tier: "work", Intent: routeWork, Size: "none", RouterError: routerErrorCode(err), Usage: usage}
 	}
 	tier := "none"
 	switch d.route {
@@ -44,7 +45,7 @@ func EvaluateRouteWithCard(ctx context.Context, p domain.JSONProvider, fastModel
 	case routeDeep:
 		tier = "deep"
 	}
-	return RouteEvalResult{Route: d.route, Tier: tier, Intent: d.intent, Usage: usage}
+	return RouteEvalResult{Route: d.route, Tier: tier, Intent: d.intent, Size: d.size, Usage: usage}
 }
 
 // RouteEvalCardCandidates returns the number of same-kind clarification
