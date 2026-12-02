@@ -1,6 +1,6 @@
 # GĐ2 P3 — Sized dispatch and work sessions (design)
 
-Date: 2026-12-02. Status: draft for owner approval. Stage plan: ROADMAP D8 (GĐ2 P3, renamed from "proactive worker").
+Date: 2026-12-02. Status: draft for owner approval (Q1, Q2 settled 2026-12-02). Stage plan: ROADMAP D8 (GĐ2 P3, renamed from "proactive worker").
 
 ## Intent
 
@@ -20,6 +20,8 @@ The worker stays passive: it only does what it is told and never picks up work o
   - Sizing applies everywhere. Skipping the approval applies only in session topics.
   - Work is committed on the session branch only. Push and draft PR happen only when the owner says so.
   - One job per session at a time. Messages sent while a job runs become follow-ups.
+- Q1, the worker's role in the nexus-hub repo, was settled as proposed (§7).
+- Q2, shell, was settled by the owner: "có chứ đó là quyền cơ bản của nó luôn". The executor gets Bash as a basic right, together with pre-built useful scripts and CLIs (§6).
 
 ## Goals
 
@@ -37,7 +39,7 @@ The worker stays passive: it only does what it is told and never picks up work o
 ## Non-goals
 
 - No worker initiative: no polling ClickUp, no auto-fix of red CI, no reaction to review comments.
-- No shell for the worker executor beyond what the owner rules in Open question Q2. File tools stay the default.
+- No shell outside the OS sandbox of §6, and no shell on workers that cannot run that sandbox (non-Linux): they keep file tools only.
 - No new provider and no change of the worker machine. Workers stay on the owner's PC.
 - No change to merge rules. The Phase 9 merge approval stays the only way into `develop`.
 - Today's flows outside session topics keep their approval: ClickUp task topics, the main chat and `/plan`. Only the size-based choice of process applies there.
@@ -155,7 +157,7 @@ New payload fields, ignored by older workers. The hub only leases session jobs t
   5. Return the result with the new `executor_session_id`.
 - `publish`: push the branch (existing `Repos.Push` rules) and open a draft PR, or return the existing PR URL.
 - `close`: remove the worktree and keep the branch.
-- The instruction file of a session run tells the executor it is in an ongoing session, plus the repo's working rules (see Q1).
+- The instruction file of a session run tells the executor it is in an ongoing session, plus the repo's working rules (§7).
 - `WorkerResult` gains `executor_session_id` (validated with `sessionIDRE`). The hub stores it on the session and never logs it.
 
 ### 5. Limits and safety
@@ -166,10 +168,47 @@ New payload fields, ignored by older workers. The hub only leases session jobs t
 - Only the owner can use `/session` and session topics; other senders get the existing unauthorized reply.
 - Logs carry ids, sizes, states and counts only.
 
-## Open questions for the owner
+## 6. Shell sandbox and toolkit (owner: shell is a basic right)
 
-- Q1, the role of the worker inside the nexus-hub repo. `AGENTS.md` says the Claude session is the Lead and never writes production code; opencode writes code and tests. The worker's Claude reads `CLAUDE.md`, so it would see itself as the Lead and could refuse to code. Proposal: add a role "Hub session worker" to `AGENTS.md`. It writes code and tests on its session branch with file tools only, runs no test suite (CI runs it after "push"), and owner approval is still needed for merge.
-- Q2, shell for the worker. Today the executor has no Bash, so it cannot run `go build` or `go vet` while working. The repo's `test_command` runs after each job (for nexus-hub: `go vet ./...`). Proposal: keep file tools only, and set nexus-hub's `test_command` to `go vet ./...` so each job still gets a compile check.
+Shell: on Linux workers with `bwrap`, executor runs get `Bash` and run inside a bubblewrap sandbox. The worker process wraps the `claude` command.
+- Writable: the session worktree, a per-session temp directory, and the Go build and module caches. Everything else is read-only: system dirs and the toolchain.
+- Not mounted, so unreachable from Bash: `~/.ssh`, `~/.config` (including gh), `~/.gnupg`, `~/.aws`, `~/.local/state`, the worker's own config and state, the other worktrees and the clone's `.git/config` hooks area.
+- Mounted: `~/.claude` (the CLI's own session store). Without it `--resume` cannot work.
+- Environment: minimal (PATH, HOME, GOPATH, GOCACHE, GOFLAGS, LANG). The worker's credential env (`ExecutorEnv` gh dir) is removed for sandboxed runs.
+- Network on (`go mod download`, docs). No credentials are inside, so a push from the sandbox fails. `git push`, `gh` and `git` remote-changing commands also stay in `--disallowedTools`.
+- Commit and push stay with the worker process outside the sandbox: the `run` mode commits, and `publish` pushes.
+- Limits: the existing job wall time and turns. A process-group kill on cancel.
+- On a device without `bwrap` (macOS, Windows, or Linux without it), the worker does not report capability `shell.v1`. Session jobs still run with file tools only, and the topic card says so once.
+
+Toolkit, available to the executor inside the sandbox:
+- System tools on PATH: `go`, `gofmt`, `make`, `git` (local commands only), `rg`, `jq`, `sqlc`, `goose` when installed. The worker probes them at start and reports the list.
+- Repo scripts (nexus-hub, built in this phase):
+  - `scripts/check.sh`: `go build ./...`, `go vet ./...`, `gofmt -l cmd internal`, `make docs-check`, `goose -dir db/migrations validate`, `make generate` drift.
+  - Each line reports ok or fail, and the script exits non-zero on failure.
+- `nexus` helper CLI, put on PATH by the worker. It talks to the worker process over a unix socket in the session temp dir; the worker asks the hub with its lease, so no tokens are inside the sandbox.
+  - `nexus ci`: the latest CI run of the session branch, with conclusion and failed test names (from `test.json`) and up to 40 lines of the first failure. The hub reads it with its GitHub read token.
+  - `nexus task <ID or URL>`: a ClickUp task summary through the existing read tool rules.
+  - `nexus say "<text>"`: posts a short message (≤ 500 runes) to the session topic, for example "đang chờ CI".
+- Rules for the executor (instruction file):
+  - Use `scripts/check.sh` before finishing.
+  - Never run the full test suite locally. CI runs it after "push". This follows the owner's no-local-tests rule.
+  - Targeted `go test -run` is also not run; read `nexus ci` instead.
+
+## 7. Worker role in the nexus-hub repo (Q1, accepted)
+
+`AGENTS.md` gains a role "Hub session worker": the Claude executor inside a hub work session.
+- It writes production code and tests on its session branch.
+- It runs `scripts/check.sh` and the tools of §6, and never the full suite.
+- It never pushes, merges or edits `PCC-001`.
+- The loop is: the owner talks in the topic, the worker edits and checks, "push" runs CI, and the owner merges through the Phase 9 approval.
+- The opencode Implementer, Tester and Reviewer loop stays for phases the Lead plans in the CLI.
+
+## Scope and order
+
+This phase is large, so it is planned in two parts on the same design:
+- P3a: router size and dispatch, work sessions, worker session modes, `executor_session_id`, `/session`, `/done`, publish, and file tools plus `test_command`.
+- P3b: the bwrap shell sandbox, the toolkit (`scripts/check.sh`, the `nexus` CLI and its hub endpoints), and the `AGENTS.md` role.
+P3a ships first, so sessions are usable as soon as possible; P3b follows right after.
 
 ## Left to the builder (plan)
 
