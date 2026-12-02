@@ -320,10 +320,7 @@ func (s *WorkerRunStep) createJob(ctx context.Context, ws string, id int64, key 
 		if historyErr != nil {
 			return WorkerJob{}, localStepFail(CodeStorageUnavailable, true)
 		}
-		session = &SessionPayload{Key: route.SessionID, Branch: workSession.Branch, Resume: workSession.ExecutorSessionID}
-		if session.Resume == "" {
-			session.History = history
-		}
+		session = &SessionPayload{Key: route.SessionID, Branch: workSession.Branch, Resume: workSession.ExecutorSessionID, History: history}
 	}
 	payload, err := json.Marshal(localJobPayload{
 		Repo: route.Repo, TaskID: display, ClickUpTaskID: route.ClickUpTaskID, Instruction: text,

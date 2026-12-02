@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,6 +128,9 @@ func workerEnroll(ctx context.Context, args []string, out io.Writer, lookup func
 		if c = strings.TrimSpace(c); c != "" {
 			capList = append(capList, c)
 		}
+	}
+	if !slices.Contains(capList, behavior.CapabilitySession) {
+		capList = append(capList, behavior.CapabilitySession)
 	}
 	tokenPath, err := workerTokenPath(lookup)
 	if err != nil {
