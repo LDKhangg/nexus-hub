@@ -156,6 +156,55 @@ func TestGD2AlbumOneTurnFourImagesSiblingsSilent(t *testing.T) {
 	}
 }
 
+// Review R2: a fixed photo suffix remains visible when the model's final text
+// is empty, including after tool calls, without inventing an extra reply.
+func TestGD2EmptyModelTextPreservesPhotoSuffix(t *testing.T) {
+	toolThenEmpty := func() *p6aModel {
+		return &p6aModel{tools: []*domain.ToolResponse{
+			{Stop: domain.StopToolUse, Calls: []domain.ToolCall{{ID: "c1", Name: "unknown_test_tool", Input: json.RawMessage(`{}`)}}},
+			{Stop: domain.StopEndTurn},
+		}}
+	}
+	album := []PhotoRef{{FileID: "a"}, {FileID: "b"}, {FileID: "c"}, {FileID: "d"}, {FileID: "e"}}
+
+	t.Run("tool call then empty sends suffix alone", func(t *testing.T) {
+		m := toolThenEmpty()
+		e, _ := gd2PhotoEnv(m)
+		out := gd2SendPhoto(t, e, "xem giúp", album...)
+		if out.code != "assistant_answer" || len(m.toolReqs) != 2 {
+			t.Fatalf("out=%+v requests=%d", out, len(m.toolReqs))
+		}
+		if sent := e.msg.texts(); len(sent) != 1 || sent[0] != "Em chỉ đọc 4 ảnh đầu." {
+			t.Fatalf("sent=%q", sent)
+		}
+	})
+
+	t.Run("empty without tool calls sends fallback and suffix", func(t *testing.T) {
+		m := &p6aModel{tools: []*domain.ToolResponse{{Stop: domain.StopEndTurn}}}
+		e, _ := gd2PhotoEnv(m)
+		out := gd2SendPhoto(t, e, "xem giúp", album...)
+		want := msgAssistantNotUnderstood + "\n\nEm chỉ đọc 4 ảnh đầu."
+		if out.code != "assistant_empty" {
+			t.Fatalf("out=%+v", out)
+		}
+		if sent := e.msg.texts(); len(sent) != 1 || sent[0] != want {
+			t.Fatalf("sent=%q want=%q", sent, want)
+		}
+	})
+
+	t.Run("tool call then empty without suffix sends nothing", func(t *testing.T) {
+		m := toolThenEmpty()
+		e, _ := gd2PhotoEnv(m)
+		out := gd2SendPhoto(t, e, "xem giúp", PhotoRef{FileID: "a"})
+		if out.code != "assistant_answer" || len(m.toolReqs) != 2 {
+			t.Fatalf("out=%+v requests=%d", out, len(m.toolReqs))
+		}
+		if sent := e.msg.texts(); len(sent) != 0 {
+			t.Fatalf("sent=%q", sent)
+		}
+	})
+}
+
 // TC-6 (REQ-2): the same media_group_id in another chat, thread or workspace
 // never joins; a sibling after the window is its own turn.
 func TestGD2AlbumGroupsStayIsolated(t *testing.T) {

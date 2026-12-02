@@ -13,14 +13,21 @@ func gd2LinkedContext(task, comment string) string {
 	return "[Context] ClickUp comment " + comment + " on task " + task + "; use clickup_read_task.\n" + replyCommentContext(task)
 }
 
-// Regression for 295f4bc: the deterministic progress-question test.
+// Regressions for 295f4bc and review R1: the deterministic progress-question
+// test accepts only progress/filler words and never swallows an action request.
 func TestGD2IsProgressQuestion(t *testing.T) {
-	pad := func(n int) string { return "xong chua" + strings.Repeat("x", n-9) }
+	pad := func(n int) string { return "xong chua" + strings.Repeat(".", n-9) }
 	for _, tc := range []struct {
 		in   string
 		want bool
 	}{
 		{"WF-12 tới đâu rồi", true},
+		{"wf 12 chay toi dau r", true},
+		{"WF-101 và WF-102 xong chưa", true},
+		{"WF-102 chạy tới đâu rồi?", true},
+		{"task đó xong chưa", true},
+		{"worker làm tới đâu rồi e", true},
+		{"có việc nào đang chạy không", true},
 		{"wf 12 toi dau roi", true},
 		{"WF-12 XONG CHƯA?", true},
 		{"sao rồi", true},
@@ -35,6 +42,9 @@ func TestGD2IsProgressQuestion(t *testing.T) {
 		{"fix xong chua", false},
 		{"retry WF-1 sao rồi", false},
 		{"merge xong chưa", false},
+		{"WF-12 xong chưa thì làm luôn", false},
+		{"WF-12 xong chưa, merge đi", false},
+		{"WF-12 sửa tới đâu rồi thì báo", false},
 		{pad(80), true},
 		{pad(81), false},
 		{strings.Repeat("tới đâu rồi ", 10), false},

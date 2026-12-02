@@ -45,6 +45,40 @@ func gd2NoWork(t *testing.T, e *p4Env, m *p6aModel) {
 // TC-35 (REQ-10): explicit and single targets render the checklist, two open
 // workflows ask one question naming both, an unknown WF gets the not-found text.
 func TestGD2ProgressIntentTargets(t *testing.T) {
+	t.Run("accepted human phrasings render a progress view", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			text  string
+			bound []int64
+			want  []string
+		}{
+			{name: "explicit", text: "WF-12 tới đâu rồi", bound: []int64{12}, want: []string{"WF-12 · review\n▶ RUNNING"}},
+			{name: "spaced no diacritics", text: "wf 12 chay toi dau r", bound: []int64{12}, want: []string{"WF-12 · review\n▶ RUNNING"}},
+			{name: "several explicit", text: "WF-101 và WF-102 xong chưa", bound: []int64{101, 102}, want: []string{"WF-101 · review", "WF-102 · review"}},
+			{name: "punctuated", text: "WF-102 chạy tới đâu rồi?", bound: []int64{102}, want: []string{"WF-102 · review\n▶ RUNNING"}},
+			{name: "task", text: "task đó xong chưa", bound: []int64{101}, want: []string{"WF-101 · review\n▶ RUNNING"}},
+			{name: "worker", text: "worker làm tới đâu rồi e", bound: []int64{101}, want: []string{"WF-101 · review\n▶ RUNNING"}},
+			{name: "running work", text: "có việc nào đang chạy không", want: []string{"Không có việc nào đang chạy."}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e, m, _ := gd2ProgressEnv(t, tc.bound...)
+				if out := e.say(t, tc.text); out.code != "assistant_answer" {
+					t.Fatalf("out=%+v", out)
+				}
+				sent := e.msg.texts()
+				if len(sent) != 1 {
+					t.Fatalf("sent=%q", sent)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(sent[0], want) {
+						t.Fatalf("sent=%q lacks %q", sent, want)
+					}
+				}
+				gd2NoWork(t, e, m)
+			})
+		}
+	})
+
 	t.Run("explicit WF-n", func(t *testing.T) {
 		e, m, _ := gd2ProgressEnv(t, 101, 102)
 		if out := e.say(t, "WF-101 tới đâu rồi"); out.code != "assistant_answer" {
@@ -94,6 +128,31 @@ func TestGD2ProgressIntentTargets(t *testing.T) {
 	})
 }
 
+// Review R1: action words disqualify the deterministic pre-router view, so
+// P10 keeps treating a leading WF-n message as a workflow note.
+func TestGD2ProgressActionRequestsNotSwallowed(t *testing.T) {
+	for _, text := range []string{
+		"WF-12 xong chưa thì làm luôn",
+		"WF-12 xong chưa, merge đi",
+		"WF-12 sửa tới đâu rồi thì báo",
+	} {
+		t.Run(text, func(t *testing.T) {
+			e, m, _ := gd2ProgressEnv(t, 12)
+			out := e.say(t, text)
+			c := e.w.d.Conversations.(*phase6BConversations)
+			if out.code != "" || len(c.instructions[12]) != 1 {
+				t.Fatalf("out=%+v instructions=%v", out, c.instructions)
+			}
+			for _, sent := range e.msg.texts() {
+				if strings.HasPrefix(sent, "WF-12 · review\n") {
+					t.Fatalf("action request became progress view: %q", sent)
+				}
+			}
+			gd2NoWork(t, e, m)
+		})
+	}
+}
+
 // TC-36 (REQ-10, abuse): several WF references or injected instructions never
 // select an unsafe target, call a work model or create a write.
 func TestGD2ProgressIntentAbuseNeverRunsWorkOrWrites(t *testing.T) {
@@ -141,6 +200,23 @@ func TestGD2ProgressIntentAbuseNeverRunsWorkOrWrites(t *testing.T) {
 // TC-37 (REQ-10): a no-reference progress question goes through the router
 // once and is labelled "progress"; an explicit WF-n makes no model call at all.
 func TestGD2ProgressRouteLabelAndZeroWorkCalls(t *testing.T) {
+	t.Run("router progress with an action request escalates to work", func(t *testing.T) {
+		e, m, logs := gd2ProgressEnv(t, 101)
+		if out := e.say(t, "xong chưa thì làm luôn"); out.code != "assistant_answer" {
+			t.Fatalf("out=%+v", out)
+		}
+		if len(m.jsonReqs) != 1 || len(m.toolReqs) != 1 {
+			t.Fatalf("router calls=%d work calls=%d", len(m.jsonReqs), len(m.toolReqs))
+		}
+		sent := e.msg.texts()
+		if len(sent) != 1 || strings.HasPrefix(sent[0], "WF-101 · review\n") {
+			t.Fatalf("sent=%q", sent)
+		}
+		if turns := logs.turns(t); len(turns) != 1 || turns[0]["route"] != routeWork {
+			t.Fatalf("turns=%v", turns)
+		}
+	})
+
 	t.Run("router path", func(t *testing.T) {
 		e, m, logs := gd2ProgressEnv(t, 101)
 		if out := e.say(t, "task đó xong chưa"); out.code != "assistant_answer" {
