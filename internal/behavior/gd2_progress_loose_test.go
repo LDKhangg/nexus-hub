@@ -14,7 +14,7 @@ func gd2LinkedContext(task, comment string) string {
 }
 
 // Regressions for 295f4bc and review R1: the deterministic progress-question
-// test accepts only the fixed question shape and never swallows an action request.
+// test accepts only the positional question shape and never swallows an action request.
 func TestGD2IsProgressQuestion(t *testing.T) {
 	pad := func(n int) string { return "xong chua" + strings.Repeat(".", n-9) }
 	for _, tc := range []struct {
@@ -44,6 +44,8 @@ func TestGD2IsProgressQuestion(t *testing.T) {
 		{"fix xong chua", false},
 		{"retry WF-1 sao rồi", false},
 		{"merge xong chưa", false},
+		{"WF-12 xong chưa, chạy WF-13 nha", false},
+		{"chạy WF-13, WF-12 tới đâu rồi", false},
 		{"WF-12 xong chưa, làm xong WF-13 giúp anh", false},
 		{"WF-12 xong chưa thì làm luôn", false},
 		{"WF-12 xong chưa, làm WF-13 giúp anh", false},

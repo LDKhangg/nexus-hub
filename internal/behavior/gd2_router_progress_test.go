@@ -173,6 +173,17 @@ func TestGD2ProgressActionRequestsNotSwallowed(t *testing.T) {
 		}
 		gd2NoWork(t, e, m)
 	})
+
+	t.Run("work start after progress phrase with two active references", func(t *testing.T) {
+		e, m, _ := gd2ProgressEnv(t, 12, 13)
+		e.say(t, "WF-12 xong chưa, chạy WF-13 nha")
+		for _, sent := range e.msg.texts() {
+			if strings.HasPrefix(sent, "WF-12 · review\n") || strings.HasPrefix(sent, "WF-13 · review\n") {
+				t.Fatalf("action request became progress view: %q", sent)
+			}
+		}
+		gd2NoWork(t, e, m)
+	})
 }
 
 // TC-36 (REQ-10, abuse): several WF references or injected instructions never
