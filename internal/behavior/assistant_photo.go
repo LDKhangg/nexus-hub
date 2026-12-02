@@ -191,7 +191,7 @@ func (w *InboxWorker) assistantPhoto(ctx context.Context, u InboundUpdate, to Ch
 	replyContext := ""
 	workflowID := int64(0)
 	if linked {
-		replyContext = clickUpCommentReadContext(link.TaskID, link.CommentID) + "\n" + replyCommentContext(link.TaskID)
+		replyContext = linkedCommentContext(link)
 	} else {
 		taskID, taskReply, taskErr := messageTaskID(ctx, w.d.Conversations, u.WorkspaceID, u.IntegrationID, u.ChatID, u.ReplyToMessageID)
 		if taskErr != nil {
@@ -205,6 +205,18 @@ func (w *InboxWorker) assistantPhoto(ctx context.Context, u InboundUpdate, to Ch
 			replyContext = replyTaskContext(taskID)
 			if id, resolved := w.resolveWorkflowTarget(ctx, u, 0); resolved && w.workflowTerminal(ctx, u.WorkspaceID, id) {
 				workflowID = id
+			}
+		}
+	}
+	// Same topic rules as a text question: a photo is never stored as a
+	// workflow instruction.
+	topicContext := ""
+	if replyContext == "" && workflowID == 0 {
+		if t := w.topicTarget(ctx, u); t.has() {
+			if id, single := t.single(); single {
+				workflowID = id
+			} else {
+				topicContext = t.contextLine()
 			}
 		}
 	}
@@ -241,7 +253,7 @@ func (w *InboxWorker) assistantPhoto(ctx context.Context, u InboundUpdate, to Ch
 	}
 	job := assistantJob{
 		u: u, to: to, actor: actor, corr: corr, text: strings.Join(lines, "\n"), tier: assistantTierWork,
-		workflowID: workflowID, replyContext: replyContext, images: images, photos: photo.photos,
+		workflowID: workflowID, replyContext: replyContext, topicContext: topicContext, images: images, photos: photo.photos,
 	}
 	var suffix []string
 	if photo.dropped > 0 {

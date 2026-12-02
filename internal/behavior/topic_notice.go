@@ -236,3 +236,9 @@ func (w *InboxWorker) inGeneral(ctx context.Context, u InboundUpdate) bool {
 	t, ok := w.topicOf(ctx, u)
 	return ok && t.SubjectKind == TopicSubjectFixed && t.SubjectKey == name
 }
+
+// linkedCommentContext is the owner-turn context for a reply to a hub
+// message that shows a ClickUp comment.
+func linkedCommentContext(link CommentLink) string {
+	return clickUpCommentReadContext(link.TaskID, link.CommentID) + "\n" + replyCommentContext(link.TaskID)
+}

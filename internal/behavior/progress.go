@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/LDKhangg/nexus-hub/internal/orchestrator"
 	"github.com/LDKhangg/nexus-hub/internal/workflow"
@@ -321,7 +323,7 @@ func progressClarification(card recentCard) string {
 }
 
 func (w *InboxWorker) assistantProgressText(ctx context.Context, job assistantJob, card recentCard, conversationID int64) (string, bool, bool) {
-	refs := workflow.FindRefs(job.text)
+	refs := findLooseRefs(job.text)
 	if len(refs) > 1 {
 		return "", false, false
 	}
@@ -352,4 +354,138 @@ func (w *InboxWorker) assistantProgressText(ctx context.Context, job assistantJo
 		return "", false, false
 	}
 	return text, false, true
+}
+
+var (
+	progressPhrases = []string{"toi dau", "den dau", "xong chua", "sao roi", "the nao roi", "how far", "status"}
+	changeVerbs     = []string{"sua", "them", "lam tiep", "huy", "dung", "retry", "fix", "add", "cancel", "stop", "merge", "start"}
+)
+
+// foldVietnamese lowercases text and removes Vietnamese diacritics.
+func foldVietnamese(text string) string {
+	const from = "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ"
+	const to = "aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd"
+	fromRunes, toRunes := []rune(from), []rune(to)
+	var b strings.Builder
+	for _, r := range strings.ToLower(text) {
+		replaced := false
+		for i, f := range fromRunes {
+			if f == r {
+				b.WriteRune(toRunes[i])
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// isProgressQuestion is the deterministic test for a short status question.
+func isProgressQuestion(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" || len([]rune(text)) > 80 {
+		return false
+	}
+	folded := foldVietnamese(text)
+	found := false
+	for _, phrase := range progressPhrases {
+		if strings.Contains(folded, phrase) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	for _, verb := range changeVerbs {
+		if strings.Contains(folded, verb) {
+			return false
+		}
+	}
+	return true
+}
+
+// findLooseRefs finds WF-12, wf-12, "wf 12" and wf12: word-bounded, case
+// insensitive, at most ten distinct positive IDs of at most 12 digits.
+func findLooseRefs(text string) []int64 {
+	runes := []rune(text)
+	var out []int64
+	seen := make(map[int64]bool)
+	isWord := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for i := 0; i+2 < len(runes) && len(out) < 10; i++ {
+		if i > 0 && isWord(runes[i-1]) {
+			continue
+		}
+		if unicode.ToLower(runes[i]) != 'w' || unicode.ToLower(runes[i+1]) != 'f' {
+			continue
+		}
+		j := i + 2
+		if j < len(runes) && (runes[j] == '-' || runes[j] == ' ') {
+			j++
+		}
+		start := j
+		for j < len(runes) && runes[j] >= '0' && runes[j] <= '9' {
+			j++
+		}
+		if j == start || j-start > 12 || (j < len(runes) && isWord(runes[j])) {
+			continue
+		}
+		var id int64
+		for _, d := range runes[start:j] {
+			id = id*10 + int64(d-'0')
+		}
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+		i = j - 1
+	}
+	return out
+}
+
+// explicitProgressQuestion answers a short progress question that names
+// workflows with the /progress view: no model call, no store. ok is false
+// when the text is not such a question or names no workflow.
+func (w *InboxWorker) explicitProgressQuestion(ctx context.Context, u InboundUpdate, to ChatRef, text string) (outcome, bool) {
+	if text == "" || strings.HasPrefix(text, "/") || !isProgressQuestion(text) {
+		return outcome{}, false
+	}
+	refs := findLooseRefs(text)
+	if len(refs) == 0 {
+		return outcome{}, false
+	}
+	var out outcome
+	if len(refs) == 1 {
+		out = w.replyProgressView(ctx, u.WorkspaceID, to, refs[0])
+	} else {
+		items := make([]workflow.ExecutionDetail, 0, len(refs))
+		if r := w.workflowReader(); r != nil {
+			for _, id := range refs {
+				if d, err := r.GetExecutionDetail(ctx, u.WorkspaceID, id); err == nil {
+					items = append(items, d)
+				}
+			}
+		}
+		reply := msgNotFound
+		if len(items) > 0 {
+			if listed, err := w.progressListText(ctx, u.WorkspaceID, items); err == nil {
+				reply = listed
+			}
+		}
+		out = w.reply(ctx, to, reply, "")
+	}
+	slog.Info("assistant turn",
+		"route", routeProgress,
+		"model", "",
+		"input_tokens", 0,
+		"output_tokens", 0,
+		"images", 0,
+	)
+	if out.code == "" {
+		out.code = "assistant_answer"
+	}
+	return out, true
 }

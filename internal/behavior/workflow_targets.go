@@ -77,7 +77,7 @@ func (w *InboxWorker) workflowOrAssistant(ctx context.Context, u InboundUpdate, 
 	// A reply to a message showing a ClickUp comment is always for the
 	// assistant: it never becomes a worker note or a clarification.
 	if linked && trimmed != "" && !strings.HasPrefix(trimmed, "/") {
-		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, replyContext: clickUpCommentReadContext(link.TaskID, link.CommentID) + "\n" + replyCommentContext(link.TaskID)})
+		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, replyContext: linkedCommentContext(link)})
 	}
 	// A message that is only a ClickUp task link, written in General, gets
 	// the "Mở topic" button of that task's topic.
@@ -85,6 +85,9 @@ func (w *InboxWorker) workflowOrAssistant(ctx context.Context, u InboundUpdate, 
 		if ref, ok := taskURLTaskRef(trimmed); ok && w.jumpAvailable(u) && w.inGeneral(ctx, u) {
 			return w.topicJumpRef(ctx, u, to, ref)
 		}
+	}
+	if out, ok := w.explicitProgressQuestion(ctx, u, to, trimmed); ok {
+		return out
 	}
 	// Target order: exactly one explicit WF-n anywhere in the text, then the
 	// reply target, then a clarification. Several references never store.
