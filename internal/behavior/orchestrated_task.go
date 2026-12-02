@@ -218,7 +218,7 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	if !w.startTaskAvailable() {
 		return toolJSON(map[string]any{"status": planStatusNotAvailable})
 	}
-	topicRef, _ := w.topicTaskRef(ctx, tt.u)
+	topicRef, inTopic := w.topicTaskRef(ctx, tt.u)
 	ref := TaskRef{}
 	switch {
 	case rawTask != "":
@@ -259,6 +259,29 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	}
 	if tt.proposed[toolStartTaskName] {
 		return toolJSON(map[string]any{"status": "already_started"})
+	}
+	explicitTask, explicitRepoName, _ := explicitTarget(tt.ownerText, repos)
+	taskOK := rawTask == "" || (inTopic && strings.EqualFold(ref.ID, topicRef.ID)) ||
+		strings.EqualFold(ref.ID, explicitTask)
+	repoOK := repo == "" || inTopic || strings.EqualFold(repo, explicitRepoName)
+	explicit := taskOK && repoOK
+	if explicit {
+		conversation, err := w.ensureConversation(ctx, tt.to)
+		if err != nil || conversation.ID <= 0 {
+			return toolJSON(map[string]any{"status": planStatusFailed})
+		}
+		var exec workflow.Execution
+		var status string
+		if (size == "small" || size == "medium") && repo != "" {
+			exec, status = w.startAssistantLocalTask(ctx, tt.u, ref, repo, request, conversation.ID)
+		} else {
+			exec, status = w.startPlan(ctx, tt.u, ref, repo, request, conversation.ID)
+		}
+		if status != "" {
+			return toolJSON(map[string]any{"status": status})
+		}
+		tt.proposed[toolStartTaskName] = true
+		return toolJSON(map[string]any{"status": "started", "workflow": workflow.FormatRef(exec.ID)})
 	}
 	tt.proposed[toolStartTaskName] = true
 	target := ref.ID
