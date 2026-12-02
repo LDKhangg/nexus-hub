@@ -447,7 +447,11 @@ func isProgressQuestion(text string) bool {
 	if matches != 1 {
 		return false
 	}
-	for _, word := range words[phraseStart+phraseLen:] {
+	suffix := words[phraseStart+phraseLen:]
+	if words[phraseStart] == "how" && len(suffix) >= 2 && suffix[0] == "is" && suffix[1] == progressRefToken {
+		suffix = suffix[2:]
+	}
+	for _, word := range suffix {
 		if !progressSuffixWords[word] {
 			return false
 		}
