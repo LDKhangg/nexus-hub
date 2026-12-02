@@ -368,6 +368,14 @@ var (
 		"oi": true, "vay": true, "nhi": true, "nha": true, "ha": true,
 		"va": true, "voi": true, "cai": true, "con": true, "check": true,
 		"giup": true, "xem": true, "coi": true, "wf": true,
+		"co": true, "khong": true, "ko": true, "k": true, "hoi": true,
+		"workflow": true, "job": true, "ay": true, "day": true, "luc": true,
+	}
+	actionRequestWords = map[string]bool{
+		"thi": true, "luon": true, "tiep": true, "di": true, "merge": true,
+		"sua": true, "huy": true, "dung": true, "start": true, "fix": true,
+		"retry": true, "cancel": true, "stop": true, "them": true, "deploy": true,
+		"push": true, "review": true,
 	}
 )
 
@@ -428,6 +436,25 @@ func isProgressQuestion(text string) bool {
 		}
 	}
 	return true
+}
+
+// hasActionRequest protects router-selected progress views from swallowing a
+// request to change or continue work.
+func hasActionRequest(text string) bool {
+	words := strings.FieldsFunc(foldVietnamese(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for i := 0; i+1 < len(words); i++ {
+		if words[i] == "lam" && (words[i+1] == "luon" || words[i+1] == "tiep" || words[i+1] == "di") {
+			return true
+		}
+	}
+	for _, word := range words {
+		if actionRequestWords[word] {
+			return true
+		}
+	}
+	return false
 }
 
 type looseRefMatch struct {

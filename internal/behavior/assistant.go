@@ -453,7 +453,7 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 				res = assistantTurnResult{text: d.reply, model: a.FastModel, usage: usage}
 				route, answered, routerRan = routeClarify, true, false
 			case d.intent == routeProgress:
-				if !isProgressQuestion(job.text) {
+				if hasActionRequest(job.text) {
 					route = routeWork
 				} else if text, clarify, ok := w.assistantProgressText(ctx, job, card, conversation.ID); ok {
 					res = assistantTurnResult{text: text}
