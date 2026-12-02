@@ -357,7 +357,7 @@ func (w *InboxWorker) assistantProgressText(ctx context.Context, job assistantJo
 }
 
 var (
-	progressPhrases = []string{"toi dau", "den dau", "xong chua", "sao roi", "the nao roi", "how far", "status"}
+	progressPhrases = []string{"toi dau", "den dau", "xong chua", "sao roi", "the nao roi", "dang chay", "how far", "status"}
 	progressWords   = map[string]bool{
 		"chay": true, "toi": true, "den": true, "dau": true, "roi": true,
 		"r": true, "xong": true, "chua": true, "sao": true, "the": true,
