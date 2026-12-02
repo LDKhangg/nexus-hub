@@ -103,9 +103,9 @@ start_work:small|none|doi chu "Huỷ" thanh "Hủy" trong README nexus-hub
 start_work:small|none|sua typo trong file docs/runbooks giup a
 start_work:small|none|tang timeout worker len 90 phut trong config mau
 start_work:small|none|doi ten bien cfg thanh config trong worker/config.go
-start_work:medium|none|them lenh /ping tra ve pong cho bot nexus-hub
+start_work:small|none|them lenh /ping tra ve pong cho bot nexus-hub
 start_work:medium|none|them field priority vao report gui telegram roi cap nhat test
 start_work:large|none|lam them tinh nang multi-provider cho hub: openai, gemini, chon theo workspace
 start_work:large|none|xay he thong phan quyen nhieu user cho hub, co role admin va viewer
-start_work:large|none|lap ke hoach roi lam phan sandbox shell cho worker
+deep:large|none|lap ke hoach roi lam phan sandbox shell cho worker
 start_work:large|none|chuyen toan bo storage tu postgres sang sqlite cho ban self-host
