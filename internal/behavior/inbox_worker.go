@@ -120,6 +120,8 @@ type InboxDeps struct {
 	// CommentLinks finds the ClickUp comment a replied-to Telegram message
 	// shows, so a draft is a threaded reply. Optional.
 	CommentLinks CommentLinkReader
+	// WorkSessions backs /session, /done and closed session topics.
+	WorkSessions *WorkSessions
 }
 
 // InboxWorker processes stored Telegram updates: built-in commands,
@@ -281,6 +283,11 @@ func (w *InboxWorker) dispatch(ctx context.Context, u InboundUpdate, corr string
 	}
 	to := ChatRef{WorkspaceID: u.WorkspaceID, IntegrationID: u.IntegrationID, ChatID: u.ChatID, ThreadID: u.ThreadID}
 	ctx = w.recordInboundConversation(ctx, u, to)
+	if w.d.WorkSessions != nil {
+		if out := w.d.WorkSessions.ClosedTopic(ctx, u, to); out != nil {
+			return *out
+		}
+	}
 	actor := "telegram:" + strconv.FormatInt(u.ChatID, 10)
 	switch u.Kind {
 	case UpdateCallback:
@@ -456,6 +463,10 @@ func (w *InboxWorker) command(ctx context.Context, u InboundUpdate, to ChatRef, 
 		reply, err = w.quotaCommand(hctx, u.WorkspaceID, to)
 	case "/task":
 		return w.taskCommand(ctx, u, to, args)
+	case "/session":
+		return w.d.WorkSessions.SessionCommand(ctx, u, to, args)
+	case "/done":
+		return w.d.WorkSessions.DoneCommand(ctx, u, to)
 	case "/plan":
 		return w.planCommand(ctx, u, to, args)
 	case "/comment":
@@ -490,6 +501,7 @@ func (w *InboxWorker) helpText(ctx context.Context, workspaceID string) string {
 	b.WriteString("\n/worker [enroll|list|revoke <tên>]: máy local làm việc")
 	b.WriteString("\n/quota: hạn mức Claude và chi phí API")
 	b.WriteString("\n/task [TASK-ID] <yêu cầu>: giao việc cho máy local\n/retry [WF-id]: thử lại việc của máy local")
+	b.WriteString("\n/session <owner/repo> [tên]: mở phiên làm việc\n/done: đóng phiên trong topic")
 	b.WriteString("\n/plan [TASK-ID] <yêu cầu>: AI lập kế hoạch rồi làm từng bước")
 	b.WriteString("\n/comment <nội dung>: soạn bình luận ClickUp cho task của topic (xem trước rồi mới đăng)")
 	b.WriteString("\n/note [WF-id] <nội dung>: bổ sung yêu cầu\n/cancel [WF-id]: đề nghị huỷ\n/resume [WF-id]: đề nghị tiếp tục")

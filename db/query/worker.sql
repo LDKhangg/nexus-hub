@@ -46,13 +46,19 @@ VALUES (sqlc.arg(workspace_id), sqlc.arg(device_id), sqlc.narg(job_id), sqlc.arg
 -- only; results are the structured contract.
 
 -- name: CreateWorkerJob :one
-INSERT INTO public.worker_jobs (workspace_id, execution_id, step_id, required_capabilities, payload)
-VALUES (sqlc.arg(workspace_id), sqlc.narg(execution_id), sqlc.arg(step_id), sqlc.arg(required_capabilities), sqlc.arg(payload))
+INSERT INTO public.worker_jobs (workspace_id, execution_id, step_id, required_capabilities, payload, pinned_device_id)
+VALUES (sqlc.arg(workspace_id), sqlc.narg(execution_id), sqlc.arg(step_id), sqlc.arg(required_capabilities), sqlc.arg(payload), sqlc.narg(pinned_device_id))
 RETURNING *;
 
 -- name: GetWorkerJob :one
 SELECT * FROM public.worker_jobs
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
+
+-- name: PinWorkerJobDevice :exec
+UPDATE public.worker_jobs
+SET pinned_device_id = sqlc.arg(device_id), updated_at = now()
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
+  AND (pinned_device_id IS NULL OR pinned_device_id = sqlc.arg(device_id));
 
 -- name: LockWorkerJob :one
 SELECT * FROM public.worker_jobs
@@ -75,6 +81,7 @@ WITH candidate AS (
     WHERE c.workspace_id = sqlc.arg(workspace_id)
       AND c.state = 'WAITING_FOR_WORKER'
       AND c.required_capabilities <@ sqlc.arg(capabilities)::jsonb
+      AND (c.pinned_device_id IS NULL OR c.pinned_device_id = sqlc.arg(device_id))
       AND NOT EXISTS (
           SELECT 1 FROM public.worker_jobs a
           WHERE a.device_id = sqlc.arg(device_id) AND a.state IN ('LEASED', 'RUNNING', 'CANCELLING')

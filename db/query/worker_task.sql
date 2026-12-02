@@ -2,9 +2,9 @@
 -- connect worker jobs to their workflow step. Ids and counters only.
 
 -- name: InsertWorkerTaskRoute :exec
-INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id)
+INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, session_id, mode)
 VALUES (sqlc.arg(workspace_id), sqlc.arg(execution_id), sqlc.arg(integration_id), sqlc.arg(chat_id), sqlc.arg(thread_id),
-        sqlc.arg(repo), sqlc.arg(task_ref), sqlc.arg(clickup_task_id))
+        sqlc.arg(repo), sqlc.arg(task_ref), sqlc.arg(clickup_task_id), sqlc.narg(session_id), sqlc.arg(mode))
 ON CONFLICT (workspace_id, execution_id) DO NOTHING;
 
 -- name: GetWorkerTaskRoute :one

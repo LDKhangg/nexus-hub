@@ -48,7 +48,7 @@ SET state = CASE WHEN state IN ('WAITING_FOR_WORKER', 'INTERRUPTED', 'FAILED', '
     updated_at = $1
 WHERE workspace_id = $2 AND id = $3
   AND state IN ('WAITING_FOR_WORKER', 'LEASED', 'RUNNING', 'CANCELLING', 'INTERRUPTED', 'FAILED', 'NEEDS_INPUT')
-RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at
+RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
 type CancelWorkerJobParams struct {
@@ -85,6 +85,7 @@ func (q *Queries) CancelWorkerJob(ctx context.Context, arg CancelWorkerJobParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
@@ -167,9 +168,9 @@ func (q *Queries) CreateWorkerEnrollCode(ctx context.Context, arg CreateWorkerEn
 
 const createWorkerJob = `-- name: CreateWorkerJob :one
 
-INSERT INTO public.worker_jobs (workspace_id, execution_id, step_id, required_capabilities, payload)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at
+INSERT INTO public.worker_jobs (workspace_id, execution_id, step_id, required_capabilities, payload, pinned_device_id)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
 type CreateWorkerJobParams struct {
@@ -178,6 +179,7 @@ type CreateWorkerJobParams struct {
 	StepID               string
 	RequiredCapabilities []byte
 	Payload              []byte
+	PinnedDeviceID       pgtype.UUID
 }
 
 // Jobs (lease protocol, Phase 7a W-2). Payloads hold ids and bounded context
@@ -189,6 +191,7 @@ func (q *Queries) CreateWorkerJob(ctx context.Context, arg CreateWorkerJobParams
 		arg.StepID,
 		arg.RequiredCapabilities,
 		arg.Payload,
+		arg.PinnedDeviceID,
 	)
 	var i WorkerJob
 	err := row.Scan(
@@ -212,6 +215,7 @@ func (q *Queries) CreateWorkerJob(ctx context.Context, arg CreateWorkerJobParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
@@ -269,7 +273,7 @@ SET state = CASE WHEN state = 'CANCELLING' THEN 'CANCELLED' ELSE 'INTERRUPTED' E
     finished_at = CASE WHEN state = 'CANCELLING' THEN $1::timestamptz ELSE NULL END,
     lease_expires_at = NULL, updated_at = $1::timestamptz
 WHERE state IN ('LEASED', 'RUNNING', 'CANCELLING') AND lease_expires_at < $1::timestamptz
-RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at
+RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
 // An expired lease interrupts the job (W7); a job already cancelling is
@@ -304,6 +308,7 @@ func (q *Queries) ExpireWorkerLeases(ctx context.Context, now pgtype.Timestamptz
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.PinnedDeviceID,
 		); err != nil {
 			return nil, err
 		}
@@ -328,7 +333,7 @@ SET state = 'FAILED', result = jsonb_build_object('status', 'failed', 'reason_co
     interrupted_at = NULL, finished_at = $1::timestamptz, updated_at = $1::timestamptz
 FROM picked
 WHERE j.id = picked.id AND j.state = 'INTERRUPTED'
-RETURNING j.id, j.workspace_id, j.execution_id, j.step_id, j.required_capabilities, j.state, j.device_id, j.lease_token_hash, j.lease_expires_at, j.attempt, j.result, j.idempotency_key, j.payload, j.progress, j.progress_seq, j.leased_at, j.interrupted_at, j.created_at, j.updated_at, j.finished_at
+RETURNING j.id, j.workspace_id, j.execution_id, j.step_id, j.required_capabilities, j.state, j.device_id, j.lease_token_hash, j.lease_expires_at, j.attempt, j.result, j.idempotency_key, j.payload, j.progress, j.progress_seq, j.leased_at, j.interrupted_at, j.created_at, j.updated_at, j.finished_at, j.pinned_device_id
 `
 
 type FailStaleInterruptedWorkerJobsParams struct {
@@ -374,6 +379,7 @@ func (q *Queries) FailStaleInterruptedWorkerJobs(ctx context.Context, arg FailSt
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.PinnedDeviceID,
 		); err != nil {
 			return nil, err
 		}
@@ -390,7 +396,7 @@ UPDATE public.worker_jobs
 SET state = $1, result = $2, idempotency_key = $3,
     lease_expires_at = NULL, interrupted_at = NULL, finished_at = $4, updated_at = $4
 WHERE id = $5
-RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at
+RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
 type FinishWorkerJobParams struct {
@@ -433,12 +439,13 @@ func (q *Queries) FinishWorkerJob(ctx context.Context, arg FinishWorkerJobParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
 
 const getWorkerJob = `-- name: GetWorkerJob :one
-SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at FROM public.worker_jobs
+SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id FROM public.worker_jobs
 WHERE workspace_id = $1 AND id = $2
 `
 
@@ -471,6 +478,7 @@ func (q *Queries) GetWorkerJob(ctx context.Context, arg GetWorkerJobParams) (Wor
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
@@ -522,6 +530,7 @@ WITH candidate AS (
     WHERE c.workspace_id = $5
       AND c.state = 'WAITING_FOR_WORKER'
       AND c.required_capabilities <@ $6::jsonb
+      AND (c.pinned_device_id IS NULL OR c.pinned_device_id = $1)
       AND NOT EXISTS (
           SELECT 1 FROM public.worker_jobs a
           WHERE a.device_id = $1 AND a.state IN ('LEASED', 'RUNNING', 'CANCELLING')
@@ -536,7 +545,7 @@ SET state = 'LEASED', device_id = $1, lease_token_hash = $2,
     interrupted_at = NULL, progress = NULL, progress_seq = 0, updated_at = $4
 FROM candidate
 WHERE j.id = candidate.id AND j.state = 'WAITING_FOR_WORKER'
-RETURNING j.id, j.workspace_id, j.execution_id, j.step_id, j.required_capabilities, j.state, j.device_id, j.lease_token_hash, j.lease_expires_at, j.attempt, j.result, j.idempotency_key, j.payload, j.progress, j.progress_seq, j.leased_at, j.interrupted_at, j.created_at, j.updated_at, j.finished_at
+RETURNING j.id, j.workspace_id, j.execution_id, j.step_id, j.required_capabilities, j.state, j.device_id, j.lease_token_hash, j.lease_expires_at, j.attempt, j.result, j.idempotency_key, j.payload, j.progress, j.progress_seq, j.leased_at, j.interrupted_at, j.created_at, j.updated_at, j.finished_at, j.pinned_device_id
 `
 
 type LeaseWorkerJobParams struct {
@@ -583,6 +592,7 @@ func (q *Queries) LeaseWorkerJob(ctx context.Context, arg LeaseWorkerJobParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
@@ -709,7 +719,7 @@ func (q *Queries) ListWorkerEvents(ctx context.Context, arg ListWorkerEventsPara
 }
 
 const listWorkerJobs = `-- name: ListWorkerJobs :many
-SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at FROM public.worker_jobs
+SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id FROM public.worker_jobs
 WHERE workspace_id = $1
 ORDER BY created_at DESC, id
 LIMIT $2
@@ -750,6 +760,7 @@ func (q *Queries) ListWorkerJobs(ctx context.Context, arg ListWorkerJobsParams) 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.PinnedDeviceID,
 		); err != nil {
 			return nil, err
 		}
@@ -792,7 +803,7 @@ func (q *Queries) ListWorkerTelemetry(ctx context.Context, workspaceID pgtype.UU
 }
 
 const lockWorkerJob = `-- name: LockWorkerJob :one
-SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at FROM public.worker_jobs
+SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id FROM public.worker_jobs
 WHERE workspace_id = $1 AND id = $2
 FOR UPDATE
 `
@@ -826,6 +837,7 @@ func (q *Queries) LockWorkerJob(ctx context.Context, arg LockWorkerJobParams) (W
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
@@ -912,6 +924,24 @@ func (q *Queries) OpenQuotaRequest(ctx context.Context, arg OpenQuotaRequestPara
 	return created, err
 }
 
+const pinWorkerJobDevice = `-- name: PinWorkerJobDevice :exec
+UPDATE public.worker_jobs
+SET pinned_device_id = $1, updated_at = now()
+WHERE workspace_id = $2 AND id = $3
+  AND (pinned_device_id IS NULL OR pinned_device_id = $1)
+`
+
+type PinWorkerJobDeviceParams struct {
+	DeviceID    pgtype.UUID
+	WorkspaceID pgtype.UUID
+	ID          pgtype.UUID
+}
+
+func (q *Queries) PinWorkerJobDevice(ctx context.Context, arg PinWorkerJobDeviceParams) error {
+	_, err := q.db.Exec(ctx, pinWorkerJobDevice, arg.DeviceID, arg.WorkspaceID, arg.ID)
+	return err
+}
+
 const pruneWorkerTelemetryHourly = `-- name: PruneWorkerTelemetryHourly :execrows
 DELETE FROM public.worker_telemetry_hourly
 WHERE hour < $1
@@ -968,7 +998,7 @@ SET lease_token_hash = $1, lease_expires_at = $2,
     leased_at = $3, updated_at = $3
 WHERE workspace_id = $4 AND device_id = $5 AND state = 'LEASED'
   AND leased_at < $6
-RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at
+RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
 type ReissueWorkerLeaseParams struct {
@@ -1019,6 +1049,7 @@ func (q *Queries) ReissueWorkerLease(ctx context.Context, arg ReissueWorkerLease
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
@@ -1057,7 +1088,7 @@ UPDATE public.worker_jobs
 SET lease_expires_at = $1, state = $2,
     interrupted_at = NULL, updated_at = $3
 WHERE id = $4
-RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at
+RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
 type UpdateWorkerJobLeaseParams struct {
@@ -1097,6 +1128,7 @@ func (q *Queries) UpdateWorkerJobLease(ctx context.Context, arg UpdateWorkerJobL
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
@@ -1106,7 +1138,7 @@ UPDATE public.worker_jobs
 SET progress = $1, progress_seq = $2, lease_expires_at = $3,
     state = $4, interrupted_at = NULL, updated_at = $5
 WHERE id = $6
-RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at
+RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
 type UpdateWorkerJobProgressParams struct {
@@ -1149,6 +1181,7 @@ func (q *Queries) UpdateWorkerJobProgress(ctx context.Context, arg UpdateWorkerJ
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }

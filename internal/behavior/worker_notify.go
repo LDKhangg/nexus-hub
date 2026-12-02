@@ -37,6 +37,7 @@ type workerTopics interface {
 // Texts of the local task topic messages (owner-facing, Vietnamese).
 const (
 	msgWorkerWaitingOffline = "Đang chờ máy local online."
+	msgSessionDeviceOffline = "Máy giữ phiên này đang offline, em sẽ chạy khi máy online."
 	btnWorkerRetry          = "Thử lại"
 	btnWorkerCancel         = "Huỷ"
 	// workerButtonLifetime is how long Retry and Cancel stay valid.
@@ -581,6 +582,9 @@ func (n *WorkerNotifier) waitingNotice(ctx context.Context, job WorkerJob) (stri
 	online := 0
 	var firstBlock *WorkerBlock
 	for _, d := range devices {
+		if job.PinnedDeviceID != "" && d.ID != job.PinnedDeviceID {
+			continue
+		}
 		state := d.DisplayState(now)
 		if state != "online" && state != "busy" || !coversCapabilities(d.Capabilities, job.RequiredCapabilities) {
 			continue
@@ -599,6 +603,9 @@ func (n *WorkerNotifier) waitingNotice(ctx context.Context, job WorkerJob) (stri
 		}
 	}
 	if online == 0 {
+		if job.PinnedDeviceID != "" {
+			return msgSessionDeviceOffline, workerNoticeOffline + ":" + job.ID
+		}
 		return msgWorkerWaitingOffline, workerNoticeOffline
 	}
 	return workerBlockText(firstBlock), workerNoticeBlocked
