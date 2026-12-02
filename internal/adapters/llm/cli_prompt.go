@@ -143,6 +143,9 @@ func ToolPrompt(req *domain.ToolRequest) (string, json.RawMessage, error) {
 	}
 	turns := make([]emuTurn, 0, len(req.Turns))
 	for _, t := range req.Turns {
+		if len(t.Images) > 0 {
+			return "", nil, domain.ErrImagesUnsupported
+		}
 		if t.Role != domain.UserRole && t.Role != domain.AIRole {
 			return "", nil, errors.New("llm cli tools: turn has unknown role")
 		}

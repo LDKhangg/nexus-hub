@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -105,6 +107,78 @@ func (c *Client) token(ctx context.Context, workspaceID, tokenRef string) (strin
 		return "", &relay.DeliveryError{Code: secretCode(err)}
 	}
 	return token, nil
+}
+
+// DownloadFile resolves a Telegram file ID and downloads at most maxBytes.
+// Returned errors contain fixed codes only.
+func (c *Client) DownloadFile(ctx context.Context, workspaceID, tokenRef, fileID string, maxBytes int64) ([]byte, string, error) {
+	fail := func(code string, retry bool) ([]byte, string, error) {
+		return nil, "", &relay.DeliveryError{Code: code, Retryable: retry}
+	}
+	if fileID == "" || maxBytes <= 0 {
+		return fail("invalid_file", false)
+	}
+	token, err := c.token(ctx, workspaceID, tokenRef)
+	if err != nil {
+		return nil, "", err
+	}
+	var file struct {
+		Path string `json:"file_path"`
+	}
+	if err := c.do(ctx, token, "getFile", map[string]any{"file_id": fileID}, &file); err != nil {
+		return nil, "", err
+	}
+	if file.Path == "" {
+		return fail("file_unavailable", false)
+	}
+	base, err := url.Parse(c.baseURL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return fail("invalid_request", false)
+	}
+	base.Path = "/file/bot" + token + "/" + strings.TrimPrefix(file.Path, "/")
+	base.RawQuery, base.Fragment = "", ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
+	if err != nil {
+		return fail("invalid_request", false)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fail("transport", true)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return fail("server", true)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fail("file_unavailable", false)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return fail("transport", true)
+	}
+	if int64(len(data)) > maxBytes {
+		return fail("file_too_large", false)
+	}
+	mediaType := photoMediaType(file.Path, data)
+	if mediaType == "" {
+		return fail("unsupported_file_type", false)
+	}
+	return data, mediaType, nil
+}
+
+func photoMediaType(name string, data []byte) string {
+	byExtension := map[string]string{
+		".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+		".webp": "image/webp", ".gif": "image/gif",
+	}[strings.ToLower(filepath.Ext(name))]
+	if len(data) > 0 {
+		detected := strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0])
+		switch detected {
+		case "image/jpeg", "image/png", "image/webp", "image/gif":
+			return detected
+		}
+	}
+	return byExtension
 }
 
 // SendMessage sends plain text (no parse mode) with optional inline buttons

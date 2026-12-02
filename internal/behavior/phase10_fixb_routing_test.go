@@ -123,7 +123,7 @@ func TestP10FixB_LinkedReplyAlwaysReachesAssistant(t *testing.T) {
 				t.Fatalf("outcome %+v texts %q", out, e.m.texts())
 			}
 			j, ok := e.job()
-			if !ok || j.replyContext != replyCommentContext(b1Task) || j.text != "cảm ơn, đã rõ" {
+			if !ok || j.replyContext != gd2LinkedContext(b1Task, "5001") || j.text != "cảm ơn, đã rõ" {
 				t.Fatalf("job %+v ok %v", j, ok)
 			}
 			if strings.Contains(j.replyContext, "cảm ơn") || e.stored() != 0 || len(e.ap.created) != 0 {
@@ -147,7 +147,7 @@ func TestP10FixB_LinkWinsOverWorkflowBinding(t *testing.T) {
 	e.links.put(p10BReply, b1Task, "5001")
 	out := e.say(t, b1Thread, p10BReply, "thêm test cho case Z")
 	j, ok := e.job()
-	if out.code != "assistant_queued" || !ok || j.replyContext != replyCommentContext(b1Task) || j.workflowID != 0 {
+	if out.code != "assistant_queued" || !ok || j.replyContext != gd2LinkedContext(b1Task, "5001") || j.workflowID != 0 {
 		t.Fatalf("outcome %+v job %+v ok %v", out, j, ok)
 	}
 	if len(e.c.instructions[101]) != 1 {
@@ -267,7 +267,7 @@ func TestP10FixB_CommentCommandReplyContext(t *testing.T) {
 		reply int64
 		want  string
 	}{
-		{"same task comment", 600, replyCommentContext(b1Task)},
+		{"same task comment", 600, gd2LinkedContext(b1Task, "5001")},
 		{"another task's comment", 601, ""},
 		{"broken link", 602, ""},
 		{"unlinked message", 603, ""},

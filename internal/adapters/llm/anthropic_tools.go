@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,33 +91,60 @@ func (a *Anthropic) GenerateWithTools(ctx context.Context, req *domain.ToolReque
 		if err != nil {
 			return nil, err
 		}
-		if req.CacheStatic && i == len(req.Tools)-1 {
+		if req.CacheStatic && req.WebFetch == nil && i == len(req.Tools)-1 {
 			p.CacheControl = anthropic.NewCacheControlEphemeralParam()
 		}
 		params.Tools = append(params.Tools, anthropic.ToolUnionParam{OfTool: &p})
 	}
+	if req.WebFetch != nil {
+		webFetch := anthropic.WebFetchTool20260209Param{}
+		webFetch.MaxUses = anthropic.Int(req.WebFetch.MaxUses)
+		webFetch.MaxContentTokens = anthropic.Int(req.WebFetch.MaxContentTokens)
+		webFetch.BlockedDomains = append([]string(nil), req.WebFetch.BlockedDomains...)
+		if req.CacheStatic {
+			webFetch.CacheControl = anthropic.NewCacheControlEphemeralParam()
+		}
+		params.Tools = append(params.Tools, anthropic.ToolUnionParam{OfWebFetchTool20260209: &webFetch})
+	}
 	for i, t := range req.Turns {
 		var blocks []anthropic.ContentBlockParamUnion
-		for j, r := range t.Results {
-			block := anthropic.NewToolResultBlock(r.CallID, r.Content, r.IsError)
-			if req.CacheHistory && i == len(req.Turns)-1 && t.Text == "" && j == len(t.Results)-1 {
-				block.OfToolResult.CacheControl = anthropic.NewCacheControlEphemeralParam()
-			}
-			blocks = append(blocks, block)
+		if len(t.Images) > 0 && t.Role != domain.UserRole {
+			return nil, domain.ErrImagesUnsupported
 		}
-		if t.Text != "" {
-			block := anthropic.NewTextBlock(t.Text)
-			if req.CacheHistory && i == len(req.Turns)-1 {
-				block.OfText.CacheControl = anthropic.NewCacheControlEphemeralParam()
+		if t.Raw != nil {
+			if t.Role != domain.AIRole {
+				return nil, fmt.Errorf("anthropic tools: turn %d raw content has non-assistant role", i)
 			}
-			blocks = append(blocks, block)
-		}
-		for _, c := range t.Calls {
-			var input any = json.RawMessage(c.Input)
-			if len(c.Input) == 0 {
-				input = map[string]any{}
+			var ok bool
+			blocks, ok = t.Raw.([]anthropic.ContentBlockParamUnion)
+			if !ok {
+				return nil, fmt.Errorf("anthropic tools: turn %d raw content has wrong type", i)
 			}
-			blocks = append(blocks, anthropic.NewToolUseBlock(c.ID, input, c.Name))
+		} else {
+			for j, r := range t.Results {
+				block := anthropic.NewToolResultBlock(r.CallID, r.Content, r.IsError)
+				if req.CacheHistory && i == len(req.Turns)-1 && t.Text == "" && j == len(t.Results)-1 {
+					block.OfToolResult.CacheControl = anthropic.NewCacheControlEphemeralParam()
+				}
+				blocks = append(blocks, block)
+			}
+			for _, image := range t.Images {
+				blocks = append(blocks, anthropic.NewImageBlockBase64(image.MediaType, base64.StdEncoding.EncodeToString(image.Data)))
+			}
+			if t.Text != "" {
+				block := anthropic.NewTextBlock(t.Text)
+				if req.CacheHistory && i == len(req.Turns)-1 {
+					block.OfText.CacheControl = anthropic.NewCacheControlEphemeralParam()
+				}
+				blocks = append(blocks, block)
+			}
+			for _, c := range t.Calls {
+				var input any = json.RawMessage(c.Input)
+				if len(c.Input) == 0 {
+					input = map[string]any{}
+				}
+				blocks = append(blocks, anthropic.NewToolUseBlock(c.ID, input, c.Name))
+			}
 		}
 		if len(blocks) == 0 {
 			return nil, fmt.Errorf("anthropic tools: turn %d is empty", i)
@@ -135,15 +163,28 @@ func (a *Anthropic) GenerateWithTools(ctx context.Context, req *domain.ToolReque
 	if err != nil {
 		return nil, safeErr(err)
 	}
-	out := &domain.ToolResponse{Usage: usageOf(resp.Usage)}
+	out := &domain.ToolResponse{
+		Usage:          usageOf(resp.Usage),
+		ServerToolUses: int(resp.Usage.ServerToolUse.WebFetchRequests),
+	}
 	var text strings.Builder
+	needsContinuation := resp.StopReason == anthropic.StopReasonPauseTurn
 	for _, block := range resp.Content {
 		switch b := block.AsAny().(type) {
 		case anthropic.TextBlock:
 			text.WriteString(b.Text)
 		case anthropic.ToolUseBlock:
 			out.Calls = append(out.Calls, domain.ToolCall{ID: b.ID, Name: b.Name, Input: b.Input})
+		default:
+			needsContinuation = true
 		}
+	}
+	if needsContinuation {
+		continuation := make([]anthropic.ContentBlockParamUnion, 0, len(resp.Content))
+		for _, block := range resp.Content {
+			continuation = append(continuation, block.ToParam())
+		}
+		out.Continuation = continuation
 	}
 	out.Text = text.String()
 	switch resp.StopReason {
@@ -153,6 +194,8 @@ func (a *Anthropic) GenerateWithTools(ctx context.Context, req *domain.ToolReque
 		out.Stop = domain.StopMaxTokens
 	case anthropic.StopReasonRefusal:
 		out.Stop = domain.StopRefusal
+	case anthropic.StopReasonPauseTurn:
+		out.Stop = domain.StopPauseTurn
 	default:
 		out.Stop = domain.StopEndTurn
 	}

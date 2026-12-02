@@ -44,6 +44,10 @@ type AssistantStager interface {
 	StageAssistantText(workspaceID, text string, now time.Time) (string, error)
 }
 
+type assistantPhotoStager interface {
+	StageAssistantPhoto(workspaceID string, chatID, threadID int64, mediaGroupID, caption string, ref behavior.PhotoRef, now time.Time) (key string, joined bool, err error)
+}
+
 // ReplyTaskLookup reports whether a replied-to message is a hub message
 // about a ClickUp task (a notice). Such a reply, with no open approval or
 // template prompt, goes to the assistant instead of "no open reply".
@@ -104,15 +108,32 @@ type tgChat struct {
 }
 
 type tgMessage struct {
-	MessageID       int64   `json:"message_id"`
-	MessageThreadID int64   `json:"message_thread_id"`
-	IsTopicMessage  bool    `json:"is_topic_message"`
-	Chat            tgChat  `json:"chat"`
-	From            *tgUser `json:"from"`
-	Text            *string `json:"text"`
+	MessageID       int64            `json:"message_id"`
+	MessageThreadID int64            `json:"message_thread_id"`
+	IsTopicMessage  bool             `json:"is_topic_message"`
+	Chat            tgChat           `json:"chat"`
+	From            *tgUser          `json:"from"`
+	Text            *string          `json:"text"`
+	Photo           []tgPhotoSize    `json:"photo"`
+	Caption         string           `json:"caption"`
+	MediaGroupID    string           `json:"media_group_id"`
+	Document        *json.RawMessage `json:"document"`
+	Voice           *json.RawMessage `json:"voice"`
+	Video           *json.RawMessage `json:"video"`
+	VideoNote       *json.RawMessage `json:"video_note"`
+	Audio           *json.RawMessage `json:"audio"`
+	Sticker         *json.RawMessage `json:"sticker"`
 	ReplyTo         *struct {
 		MessageID int64 `json:"message_id"`
 	} `json:"reply_to_message"`
+}
+
+type tgPhotoSize struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileSize     int64  `json:"file_size"`
+	Width        int64  `json:"width"`
+	Height       int64  `json:"height"`
 }
 
 type tgCallback struct {
@@ -404,9 +425,6 @@ func (h *TelegramHandler) normalize(ctx context.Context, integration tenant.Webh
 		if m.From == nil || !h.isOwner(integration, m.Chat.ID, m.From.ID) {
 			return u, false, nil
 		}
-		if m.Text == nil {
-			return u, true, nil
-		}
 		// In a forum topic Telegram sets reply_to_message to the topic's
 		// creation message for every message that is not an explicit reply.
 		replyTo := int64(0)
@@ -416,6 +434,34 @@ func (h *TelegramHandler) normalize(ctx context.Context, integration tenant.Webh
 		}
 		if replyTo > 0 {
 			u.ReplyToMessageID = replyTo
+		}
+		if len(m.Photo) > 0 {
+			u.Kind = behavior.UpdateText
+			stager, ok := h.assistant.(assistantPhotoStager)
+			if !ok {
+				return u, true, nil
+			}
+			caption := strings.TrimSpace(m.Caption)
+			if utf8.RuneCountInString(caption) > 4000 {
+				u.Note = behavior.NoteTextTooLong
+				return u, true, nil
+			}
+			key, joined, err := stager.StageAssistantPhoto(workspaceID, m.Chat.ID, u.ThreadID, m.MediaGroupID, caption, largestTelegramPhoto(m.Photo), h.now())
+			if err != nil {
+				return u, true, nil
+			}
+			u.Args = behavior.AssistantPhotoPrefix + key
+			if joined {
+				u.Note = behavior.NoteAlbumJoined
+			}
+			return u, true, nil
+		}
+		if m.Document != nil || m.Voice != nil || m.Video != nil || m.VideoNote != nil || m.Audio != nil || m.Sticker != nil {
+			u.Note = behavior.NoteUnsupportedMedia
+			return u, true, nil
+		}
+		if m.Text == nil {
+			return u, true, nil
 		}
 		text := strings.TrimSpace(*m.Text)
 		if strings.HasPrefix(text, "/") {
@@ -513,6 +559,21 @@ func (h *TelegramHandler) normalize(ctx context.Context, integration tenant.Webh
 		return u, true, nil
 	}
 	return behavior.InboundUpdate{Kind: behavior.UpdateOther}, true, nil
+}
+
+func largestTelegramPhoto(sizes []tgPhotoSize) behavior.PhotoRef {
+	const maxPhotoBytes = int64(5 * 1024 * 1024)
+	var chosen tgPhotoSize
+	for _, size := range sizes {
+		if size.FileSize > maxPhotoBytes {
+			continue
+		}
+		area, chosenArea := size.Width*size.Height, chosen.Width*chosen.Height
+		if chosen.FileID == "" || area > chosenArea || area == chosenArea && size.FileSize > chosen.FileSize {
+			chosen = size
+		}
+	}
+	return behavior.PhotoRef{FileID: chosen.FileID, FileUniqueID: chosen.FileUniqueID, Size: chosen.FileSize}
 }
 
 // topicThread returns the forum topic of a message. In the Bot API,

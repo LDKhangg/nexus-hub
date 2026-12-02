@@ -108,6 +108,7 @@ func buildToolRegistry(s settings.Settings, resolver *secrets.Resolver, redactor
 	all = append(all, githubtools.NewWriteTools(gh, redactor, directory)...)
 	all = append(all, githubtools.NewDangerousTools(gh, redactor, directory)...)
 	all = append(all, clickuptools.NewTaskTool(apiClient, resolver))
+	all = append(all, clickuptools.NewAssistantReadTaskTool(apiClient, resolver, clickupchat.New(apiClient)))
 	// ClickUp writes of the behavior action library: tier write, not repo
 	// scoped, so agent jobs can never call them (no repo grant allows them).
 	all = append(all, clickuptools.NewWriteTools(apiClient, resolver)...)

@@ -51,7 +51,7 @@ var defaultRouteEvalCases = []routeEvalCase{
 	{expected: "answer", text: "what is the difference between a mutex and a semaphore?"},
 	{expected: "work", text: "task 86c1x2 đang ở trạng thái nào?"},
 	{expected: "work", text: "hôm nay có PR nào đang chờ approve không?"},
-	{expected: "work", text: "WF-12 chạy tới đâu rồi?"},
+	{expected: "progress", text: "WF-12 chạy tới đâu rồi?"},
 	{expected: "work", text: "tạo giúp anh một comment trên task đó nói là đã xong"},
 	{expected: "work", text: "hủy workflow đang chạy đi"},
 	{expected: "work", text: "nhớ giúp anh là báo cáo dạng ngắn"},
@@ -173,7 +173,7 @@ func routeMatches(expected string, res behavior.RouteEvalResult) bool {
 	if expected == "escalate" {
 		return res.Route == "work" || res.Route == "deep"
 	}
-	if expected == "start_work" || expected == "clarify" {
+	if expected == "start_work" || expected == "clarify" || expected == "progress" {
 		if res.Intent != "" {
 			return res.Intent == expected
 		}
@@ -215,7 +215,7 @@ func readRouteEvalInputs(path string) ([]routeEvalInput, error) {
 		exp, text, found := strings.Cut(line, "|")
 		exp, text = strings.ToLower(strings.TrimSpace(exp)), strings.TrimSpace(text)
 		switch exp {
-		case "answer", "work", "deep", "escalate", "start_work", "clarify":
+		case "answer", "work", "deep", "escalate", "start_work", "clarify", "progress":
 		default:
 			return nil, fmt.Errorf("route-eval: line %d: unknown expected route", n)
 		}

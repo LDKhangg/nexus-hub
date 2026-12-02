@@ -335,12 +335,59 @@ func TestPhase6ReplyTarget_UnknownOrForeignRefNeverWrites(t *testing.T) {
 	}
 }
 
-// TC-RT09 (REQ-9; regression for 0a45234): free text that starts with WF-n
-// but ends in ?/？ is a question for the assistant, plain or as a reply to
-// another workflow's message, terminal or not. An unknown or foreign leading
-// ref gets no workflow context and is not echoed. /note still forces an
-// instruction.
+// TC-RT09 (REQ-9; regressions for 0a45234 and 295f4bc): a short progress
+// question naming WF-n uses the deterministic progress view. Other WF-prefixed
+// questions still go to the assistant. /note still forces an instruction.
 func TestPhase6ReplyTarget_WFPrefixedQuestionGoesToAssistant(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		text     string
+		reply    bool
+		terminal bool
+		found    bool
+	}{
+		{name: "plain", text: "WF-102 chạy tới đâu rồi?", found: true},
+		{name: "reply to WF-101", text: "WF-102 chạy tới đâu rồi?", reply: true, found: true},
+		{name: "fullwidth", text: "WF-102 chạy tới đâu rồi？", reply: true, found: true},
+		{name: "terminal plain", text: "WF-102 chạy tới đâu rồi?", terminal: true, found: true},
+		{name: "terminal reply", text: "WF-102 chạy tới đâu rồi?", reply: true, terminal: true, found: true},
+		{name: "foreign plain", text: "WF-45 chạy tới đâu rồi?"},
+		{name: "foreign reply", text: "WF-45 chạy tới đâu rồi?", reply: true},
+		{name: "unknown plain", text: "WF-999 chạy tới đâu rồi?"},
+		{name: "unknown reply", text: "WF-999 chạy tới đâu rồi?", reply: true},
+	} {
+		t.Run("progress "+tc.name, func(t *testing.T) {
+			e := phase6RTSetup(101, 101, 102)
+			if tc.terminal {
+				e.r.details[102] = phase6BDetail(102, p4WS, workflow.StateCompleted)
+				e.c.appendErr = workflow.ErrNotEligible
+			}
+			out := e.text(t, tc.text, tc.reply)
+			if _, queued := e.job(t); queued {
+				t.Fatal("progress question queued an assistant job")
+			}
+			if e.total() != 0 || len(e.ap.created) != 0 {
+				t.Fatalf("instructions=%v approvals=%d", e.c.instructions, len(e.ap.created))
+			}
+			messages := e.m.texts()
+			if len(messages) != 1 {
+				t.Fatalf("messages=%q", messages)
+			}
+			if tc.found {
+				if out.code != "assistant_answer" || !strings.HasPrefix(messages[0], "WF-102 · ") {
+					t.Fatalf("code=%q message=%q", out.code, messages[0])
+				}
+				return
+			}
+			if out.code != "not_found" || messages[0] != msgNotFound {
+				t.Fatalf("code=%q message=%q", out.code, messages[0])
+			}
+			if strings.Contains(messages[0], "45") || strings.Contains(messages[0], "999") {
+				t.Fatalf("reference echoed in %q", messages[0])
+			}
+		})
+	}
+
 	for _, tc := range []struct {
 		name     string
 		text     string
@@ -348,17 +395,17 @@ func TestPhase6ReplyTarget_WFPrefixedQuestionGoesToAssistant(t *testing.T) {
 		terminal bool
 		want     int64
 	}{
-		{name: "plain", text: "WF-102 chạy tới đâu rồi?", want: 102},
-		{name: "reply to WF-101", text: "WF-102 chạy tới đâu rồi?", reply: true, want: 102},
-		{name: "fullwidth", text: "WF-102 chạy tới đâu rồi？", reply: true, want: 102},
-		{name: "terminal plain", text: "WF-102 chạy tới đâu rồi?", terminal: true, want: 102},
-		{name: "terminal reply", text: "WF-102 chạy tới đâu rồi?", reply: true, terminal: true, want: 102},
-		{name: "foreign plain", text: "WF-45 chạy tới đâu rồi?"},
-		{name: "foreign reply", text: "WF-45 chạy tới đâu rồi?", reply: true},
-		{name: "unknown plain", text: "WF-999 chạy tới đâu rồi?"},
-		{name: "unknown reply", text: "WF-999 chạy tới đâu rồi?", reply: true},
+		{name: "plain", text: "WF-102 sao lại dùng thư viện này?", want: 102},
+		{name: "reply to WF-101", text: "WF-102 sao lại dùng thư viện này?", reply: true, want: 102},
+		{name: "fullwidth", text: "WF-102 sao lại dùng thư viện này？", reply: true, want: 102},
+		{name: "terminal plain", text: "WF-102 sao lại dùng thư viện này?", terminal: true, want: 102},
+		{name: "terminal reply", text: "WF-102 sao lại dùng thư viện này?", reply: true, terminal: true, want: 102},
+		{name: "foreign plain", text: "WF-45 sao lại dùng thư viện này?"},
+		{name: "foreign reply", text: "WF-45 sao lại dùng thư viện này?", reply: true},
+		{name: "unknown plain", text: "WF-999 sao lại dùng thư viện này?"},
+		{name: "unknown reply", text: "WF-999 sao lại dùng thư viện này?", reply: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run("other question "+tc.name, func(t *testing.T) {
 			e := phase6RTSetup(101, 101, 102)
 			if tc.terminal {
 				e.r.details[102] = phase6BDetail(102, p4WS, workflow.StateCompleted)

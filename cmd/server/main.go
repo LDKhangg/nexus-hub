@@ -256,6 +256,8 @@ func run() error {
 				return redactor.RedactSecrets(agent.CleanInput(text))
 			},
 			Timeout: s.AssistantTimeout, RatePerMinute: int(s.AssistantRatePerMinute),
+			Registry: ag.reg, Policies: behaviorPolicies{integrations: integrations, known: ag.known},
+			ToolSanitizer: redactor, ToolLimits: ag.limits,
 			EstimateUSD: func(model string, usage domain.Usage) float64 {
 				cost, _ := llm.EstimateCostUSD(model, usage)
 				return cost

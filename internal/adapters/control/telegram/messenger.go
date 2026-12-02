@@ -26,6 +26,7 @@ func NewMessenger(client *Client, integrations IntegrationLookup) *Messenger {
 }
 
 var _ behavior.Messenger = (*Messenger)(nil)
+var _ behavior.PhotoFetcher = (*Messenger)(nil)
 var _ behavior.MessageEditor = (*Messenger)(nil)
 var _ behavior.MessageButtonEditor = (*Messenger)(nil)
 var _ behavior.TopicLinkPoster = (*Messenger)(nil)
@@ -62,6 +63,15 @@ func (m *Messenger) SendMessage(ctx context.Context, to behavior.ChatRef, msg be
 		opts.ThreadID = &thread
 	}
 	return m.client.SendMessage(ctx, to.WorkspaceID, ref, chatIDString(to.ChatID), msg.Text, opts)
+}
+
+// FetchPhoto downloads one bounded Telegram photo through the integration's bot.
+func (m *Messenger) FetchPhoto(ctx context.Context, to behavior.ChatRef, fileID string, maxBytes int64) ([]byte, string, error) {
+	ref, err := ControlTokenRef(ctx, m.integrations, to.WorkspaceID, to.IntegrationID)
+	if err != nil {
+		return nil, "", err
+	}
+	return m.client.DownloadFile(ctx, to.WorkspaceID, ref, fileID, maxBytes)
 }
 
 // CreateTopic creates a forum topic in the chat and returns its thread ID.

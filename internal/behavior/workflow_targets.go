@@ -56,7 +56,10 @@ func (w *InboxWorker) workflowOrAssistant(ctx context.Context, u InboundUpdate, 
 	if a == nil || a.Inbox == nil {
 		return w.reply(ctx, to, msgHint, "")
 	}
-	key := strings.TrimPrefix(strings.TrimSpace(u.Args), AssistantTextPrefix)
+	key, staged := strings.CutPrefix(strings.TrimSpace(u.Args), AssistantTextPrefix)
+	if !staged {
+		return w.reply(ctx, to, msgAssistantGone, "assistant_text_gone")
+	}
 	// The link is read before the text is taken, so a retry still has it.
 	link, linked, err := lookupReplyComment(ctx, w.d.CommentLinks, u.WorkspaceID, u.IntegrationID, u.ChatID, u.ReplyToMessageID)
 	if err != nil {
@@ -74,7 +77,7 @@ func (w *InboxWorker) workflowOrAssistant(ctx context.Context, u InboundUpdate, 
 	// A reply to a message showing a ClickUp comment is always for the
 	// assistant: it never becomes a worker note or a clarification.
 	if linked && trimmed != "" && !strings.HasPrefix(trimmed, "/") {
-		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, replyContext: replyCommentContext(link.TaskID)})
+		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, replyContext: linkedCommentContext(link)})
 	}
 	// A message that is only a ClickUp task link, written in General, gets
 	// the "Mở topic" button of that task's topic.
@@ -82,6 +85,9 @@ func (w *InboxWorker) workflowOrAssistant(ctx context.Context, u InboundUpdate, 
 		if ref, ok := taskURLTaskRef(trimmed); ok && w.jumpAvailable(u) && w.inGeneral(ctx, u) {
 			return w.topicJumpRef(ctx, u, to, ref)
 		}
+	}
+	if out, ok := w.explicitProgressQuestion(ctx, u, to, trimmed); ok {
+		return out
 	}
 	// Target order: exactly one explicit WF-n anywhere in the text, then the
 	// reply target, then a clarification. Several references never store.
@@ -200,6 +206,8 @@ func (w *InboxWorker) workflowControlCommand(ctx context.Context, u InboundUpdat
 			return out
 		}
 		return w.workflowList(ctx, u, to)
+	case "/progress":
+		return w.progressCommand(ctx, u, to)
 	case "/note":
 		if args == "" {
 			return w.reply(ctx, to, "Cú pháp: /note [WF-id] <nội dung>", "usage")
@@ -532,14 +540,15 @@ func (w *InboxWorker) workflowList(ctx context.Context, u InboundUpdate, to Chat
 }
 
 func (w *InboxWorker) workflowStatus(ctx context.Context, u InboundUpdate, to ChatRef, id int64) outcome {
-	r := w.workflowReader()
-	if r == nil {
+	facts, err := w.loadProgressFacts(ctx, u.WorkspaceID, id)
+	if errors.Is(err, ErrNotAvailable) {
 		return w.reply(ctx, to, msgNotAvailable, "not_available")
 	}
-	d, err := r.GetExecutionDetail(ctx, u.WorkspaceID, id)
 	if err != nil {
 		return w.reply(ctx, to, msgNotFound, "not_found")
 	}
+	r := w.workflowReader()
+	d := facts.detail
 	lines := []string{fmt.Sprintf("%s · %s · %s", workflow.FormatRef(id), oneLine(d.BehaviorName, 60), d.State)}
 	if line := w.localJobLine(ctx, u.WorkspaceID, id); line != "" {
 		lines = append(lines, line)
@@ -548,8 +557,8 @@ func (w *InboxWorker) workflowStatus(ctx context.Context, u InboundUpdate, to Ch
 		lines = append(lines, "Bước hiện tại: "+d.LiveJob.StepKey)
 	}
 	if w.d.OrchestratorPlans != nil && d.References.SourceKind == orchestrator.WorkflowSourceOrchestratedTask {
-		steps, err := r.ListSteps(ctx, u.WorkspaceID, id)
-		if err != nil {
+		steps := facts.steps
+		if facts.stepsErr != nil {
 			steps = nil
 		}
 		lines = append(lines, w.orchestratedStatusLines(ctx, u.WorkspaceID, d, steps)...)

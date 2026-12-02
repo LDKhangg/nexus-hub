@@ -264,6 +264,12 @@ type Messenger interface {
 	AnswerCallback(ctx context.Context, to ChatRef, callbackID, text string) error
 }
 
+// PhotoFetcher downloads one bounded photo through the control integration.
+// It is optional; messengers without it leave photos unreadable.
+type PhotoFetcher interface {
+	FetchPhoto(ctx context.Context, to ChatRef, fileID string, maxBytes int64) ([]byte, string, error)
+}
+
 // Unavailable implements CommandTriggers, Tracer, Undoer and
 // CallbackHandler with ErrNotAvailable, so the binary works before the
 // engine parts are wired.
