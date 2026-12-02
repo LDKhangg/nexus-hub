@@ -1,6 +1,7 @@
 # GĐ2 P2a route-eval case set (docs/plans/2026-11-30-gd2-natural-chat.md).
 # Format: <expected>|<history>|<message>
 # expected: answer, work, deep, start_work, clarify, progress (escalate = work or deep).
+# Optional size (GĐ2 P3a): <expected>:<size>, size small|medium|large; scored only when given.
 # history: none, general, task, wf1, wf2, pr, offer (see RouteEvalHistory).
 # Until the router returns an intent (task N3), start_work and clarify
 # match a "work" route.
@@ -55,14 +56,14 @@ clarify|wf2|huy cai do di
 clarify|wf2|cai do xong chua
 
 # Start work from plain words
-start_work|none|fix giup a bug login ben repo nexus-hub
-start_work|none|xem giup FC-6583 sao fail roi sua luon
-start_work|none|lam task FC-6583 di, them unit test cho phan auth
-start_work|task|fix cai bug trong task nay di
-start_work|none|implement endpoint /health cho repo nexus-hub
-start_work|none|sua giup a cai loi build hom qua
+start_work:medium|none|fix giup a bug login ben repo nexus-hub
+start_work:medium|none|xem giup FC-6583 sao fail roi sua luon
+start_work:medium|none|lam task FC-6583 di, them unit test cho phan auth
+start_work:medium|task|fix cai bug trong task nay di
+start_work:small|none|implement endpoint /health cho repo nexus-hub
+start_work:medium|none|sua giup a cai loi build hom qua
 escalate|task|lam di
-start_work|none|refactor phan retry trong nexus-hub cho gon
+start_work:medium|none|refactor phan retry trong nexus-hub cho gon
 
 # Replies to the hub's own offer
 work|offer|uh lam di
@@ -96,3 +97,15 @@ progress|wf1|how far is it
 clarify|wf2|toi dau r
 clarify|wf2|cai do xong chua e
 work|wf1|wf 12 sửa thêm phần login đi
+
+# Sized work (GĐ2 P3a)
+start_work:small|none|doi chu "Huỷ" thanh "Hủy" trong README nexus-hub
+start_work:small|none|sua typo trong file docs/runbooks giup a
+start_work:small|none|tang timeout worker len 90 phut trong config mau
+start_work:small|none|doi ten bien cfg thanh config trong worker/config.go
+start_work:medium|none|them lenh /ping tra ve pong cho bot nexus-hub
+start_work:medium|none|them field priority vao report gui telegram roi cap nhat test
+start_work:large|none|lam them tinh nang multi-provider cho hub: openai, gemini, chon theo workspace
+start_work:large|none|xay he thong phan quyen nhieu user cho hub, co role admin va viewer
+start_work:large|none|lap ke hoach roi lam phan sandbox shell cho worker
+start_work:large|none|chuyen toan bo storage tu postgres sang sqlite cho ban self-host
