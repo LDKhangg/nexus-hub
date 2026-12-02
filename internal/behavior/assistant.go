@@ -453,7 +453,9 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 				res = assistantTurnResult{text: d.reply, model: a.FastModel, usage: usage}
 				route, answered, routerRan = routeClarify, true, false
 			case d.intent == routeProgress:
-				if text, clarify, ok := w.assistantProgressText(ctx, job, card, conversation.ID); ok {
+				if !isProgressQuestion(job.text) {
+					route = routeWork
+				} else if text, clarify, ok := w.assistantProgressText(ctx, job, card, conversation.ID); ok {
 					res = assistantTurnResult{text: text}
 					route, answered = routeProgress, true
 					if clarify {
@@ -824,10 +826,18 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 	text := res.text
 	if text == "" {
 		if res.toolCalls > 0 {
-			// A confirmation may already be on screen; say nothing more.
+			// A confirmation may already be on screen; only send fixed notes
+			// that must remain visible after the tool call.
+			if job.replySuffix != "" {
+				return w.sendAssistantReply(ctx, to, job.replySuffix)
+			}
 			return outcome{code: "assistant_answer"}
 		}
-		return w.reply(ctx, to, msgAssistantNotUnderstood, "assistant_empty")
+		text = msgAssistantNotUnderstood
+		if job.replySuffix != "" {
+			text += "\n\n" + job.replySuffix
+		}
+		return w.reply(ctx, to, text, "assistant_empty")
 	}
 	if job.replySuffix != "" {
 		text += "\n\n" + job.replySuffix

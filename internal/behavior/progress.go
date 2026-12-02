@@ -358,7 +358,17 @@ func (w *InboxWorker) assistantProgressText(ctx context.Context, job assistantJo
 
 var (
 	progressPhrases = []string{"toi dau", "den dau", "xong chua", "sao roi", "the nao roi", "how far", "status"}
-	changeVerbs     = []string{"sua", "them", "lam tiep", "huy", "dung", "retry", "fix", "add", "cancel", "stop", "merge", "start"}
+	progressWords   = map[string]bool{
+		"chay": true, "toi": true, "den": true, "dau": true, "roi": true,
+		"r": true, "xong": true, "chua": true, "sao": true, "the": true,
+		"nao": true, "how": true, "far": true, "is": true, "it": true,
+		"status": true, "task": true, "do": true, "nay": true, "viec": true,
+		"cong": true, "worker": true, "dang": true, "lam": true, "gi": true,
+		"duoc": true, "e": true, "em": true, "a": true, "anh": true,
+		"oi": true, "vay": true, "nhi": true, "nha": true, "ha": true,
+		"va": true, "voi": true, "cai": true, "con": true, "check": true,
+		"giup": true, "xem": true, "coi": true, "wf": true,
+	}
 )
 
 // foldVietnamese lowercases text and removes Vietnamese diacritics.
@@ -389,7 +399,19 @@ func isProgressQuestion(text string) bool {
 	if text == "" || len([]rune(text)) > 80 {
 		return false
 	}
-	folded := foldVietnamese(text)
+	foldedRunes := []rune(foldVietnamese(text))
+	for _, match := range looseRefMatches(string(foldedRunes)) {
+		for i := match.start; i < match.end; i++ {
+			foldedRunes[i] = ' '
+		}
+	}
+	words := strings.FieldsFunc(string(foldedRunes), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if len(words) == 0 {
+		return false
+	}
+	folded := strings.Join(words, " ")
 	found := false
 	for _, phrase := range progressPhrases {
 		if strings.Contains(folded, phrase) {
@@ -400,22 +422,24 @@ func isProgressQuestion(text string) bool {
 	if !found {
 		return false
 	}
-	for _, verb := range changeVerbs {
-		if strings.Contains(folded, verb) {
+	for _, word := range words {
+		if !progressWords[word] {
 			return false
 		}
 	}
 	return true
 }
 
-// findLooseRefs finds WF-12, wf-12, "wf 12" and wf12: word-bounded, case
-// insensitive, at most ten distinct positive IDs of at most 12 digits.
-func findLooseRefs(text string) []int64 {
+type looseRefMatch struct {
+	id         int64
+	start, end int
+}
+
+func looseRefMatches(text string) []looseRefMatch {
 	runes := []rune(text)
-	var out []int64
-	seen := make(map[int64]bool)
+	var out []looseRefMatch
 	isWord := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
-	for i := 0; i+2 < len(runes) && len(out) < 10; i++ {
+	for i := 0; i+2 < len(runes); i++ {
 		if i > 0 && isWord(runes[i-1]) {
 			continue
 		}
@@ -437,11 +461,27 @@ func findLooseRefs(text string) []int64 {
 		for _, d := range runes[start:j] {
 			id = id*10 + int64(d-'0')
 		}
-		if id > 0 && !seen[id] {
-			seen[id] = true
-			out = append(out, id)
+		if id > 0 {
+			out = append(out, looseRefMatch{id: id, start: i, end: j})
 		}
 		i = j - 1
+	}
+	return out
+}
+
+// findLooseRefs finds WF-12, wf-12, "wf 12" and wf12: word-bounded, case
+// insensitive, at most ten distinct positive IDs of at most 12 digits.
+func findLooseRefs(text string) []int64 {
+	var out []int64
+	seen := make(map[int64]bool)
+	for _, match := range looseRefMatches(text) {
+		if !seen[match.id] {
+			seen[match.id] = true
+			out = append(out, match.id)
+			if len(out) == 10 {
+				break
+			}
+		}
 	}
 	return out
 }
