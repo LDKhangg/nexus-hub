@@ -356,33 +356,39 @@ func (w *InboxWorker) assistantProgressText(ctx context.Context, job assistantJo
 	return text, false, true
 }
 
-var (
-	progressPhrases = [][]string{
-		{"toi", "dau"}, {"den", "dau"}, {"xong", "chua"}, {"sao", "roi"},
-		{"the", "nao", "roi"}, {"dang", "chay"}, {"how", "far"}, {"status"},
-	}
-	progressPrefixWords = map[string]bool{
-		"worker": true, "task": true, "viec": true, "cong": true, "cai": true,
-		"do": true, "nay": true, "ay": true, "check": true, "giup": true,
-		"xem": true, "coi": true, "a": true, "anh": true, "e": true,
-		"em": true, "oi": true, "va": true, "voi": true, "con": true,
-		"co": true, "nao": true, "dang": true, "chay": true, "lam": true,
-		"job": true, "workflow": true, "wf": true, "hoi": true, "luc": true,
-		"the": true,
-	}
-	progressSuffixWords = map[string]bool{
-		"roi": true, "r": true, "chua": true, "vay": true, "nhi": true,
-		"nha": true, "ha": true, "e": true, "em": true, "a": true,
-		"anh": true, "khong": true, "ko": true, "k": true, "oi": true,
-		"is": true, "it": true, "chay": true, "the": true, "nao": true,
-	}
-	actionRequestWords = map[string]bool{
-		"thi": true, "luon": true, "tiep": true, "di": true, "merge": true,
-		"sua": true, "huy": true, "dung": true, "start": true, "fix": true,
-		"retry": true, "cancel": true, "stop": true, "them": true, "deploy": true,
-		"push": true, "review": true,
-	}
-)
+var progressPhrases = [][]string{
+	{"toi", "dau"}, {"den", "dau"}, {"xong", "chua"}, {"sao", "roi"},
+	{"the", "nao", "roi"}, {"dang", "chay"}, {"how", "far"}, {"status"},
+}
+
+var progressLeadWords = map[string]bool{
+	"check": true, "giup": true, "xem": true, "coi": true, "a": true,
+	"anh": true, "e": true, "em": true, "oi": true, "cho": true,
+	"hoi": true, "co": true,
+}
+
+var progressSepWords = map[string]bool{"va": true, "voi": true, "con": true}
+
+var progressSubjectWords = map[string]bool{
+	"worker": true, "task": true, "viec": true, "cong": true, "cai": true,
+	"do": true, "nay": true, "ay": true, "dang": true, "chay": true,
+	"lam": true, "job": true, "workflow": true, "nao": true, "luc": true,
+	"the": true, "co": true,
+}
+
+var progressSuffixWords = map[string]bool{
+	"roi": true, "r": true, "chua": true, "vay": true, "nhi": true,
+	"nha": true, "ha": true, "e": true, "em": true, "a": true,
+	"anh": true, "khong": true, "ko": true, "k": true, "oi": true,
+	"is": true, "it": true,
+}
+
+var actionRequestWords = map[string]bool{
+	"thi": true, "luon": true, "tiep": true, "di": true, "merge": true,
+	"sua": true, "huy": true, "dung": true, "start": true, "fix": true,
+	"retry": true, "cancel": true, "stop": true, "them": true, "deploy": true,
+	"push": true, "review": true,
+}
 
 // foldVietnamese lowercases text and removes Vietnamese diacritics.
 func foldVietnamese(text string) string {
@@ -415,15 +421,7 @@ func isProgressQuestion(text string) bool {
 	if hasActionRequest(text) {
 		return false
 	}
-	foldedRunes := []rune(foldVietnamese(text))
-	for _, match := range looseRefMatches(string(foldedRunes)) {
-		for i := match.start; i < match.end; i++ {
-			foldedRunes[i] = ' '
-		}
-	}
-	words := strings.FieldsFunc(string(foldedRunes), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
+	words := progressQuestionTokens(foldVietnamese(text))
 	if len(words) == 0 {
 		return false
 	}
@@ -449,20 +447,80 @@ func isProgressQuestion(text string) bool {
 	if matches != 1 {
 		return false
 	}
-	for i, word := range words[:phraseStart] {
-		if !progressPrefixWords[word] {
-			return false
-		}
-		if word == "lam" && i != phraseStart-1 {
-			return false
-		}
-	}
 	for _, word := range words[phraseStart+phraseLen:] {
 		if !progressSuffixWords[word] {
 			return false
 		}
 	}
+	before := words[:phraseStart]
+	firstRef := -1
+	for i, word := range before {
+		if word == progressRefToken {
+			firstRef = i
+			break
+		}
+	}
+	var subjectStart int
+	if firstRef < 0 {
+		for subjectStart < len(before) && progressLeadWords[before[subjectStart]] {
+			subjectStart++
+		}
+	} else {
+		for _, word := range before[:firstRef] {
+			if !progressLeadWords[word] {
+				return false
+			}
+		}
+		subjectStart = firstRef + 1
+		for subjectStart < len(before) && progressSepWords[before[subjectStart]] {
+			if subjectStart+1 >= len(before) || before[subjectStart+1] != progressRefToken {
+				return false
+			}
+			subjectStart += 2
+		}
+	}
+	for i, word := range before[subjectStart:] {
+		if !progressSubjectWords[word] {
+			return false
+		}
+		if word == "lam" && subjectStart+i != len(before)-1 {
+			return false
+		}
+	}
 	return true
+}
+
+const progressRefToken = "\x00"
+
+func progressQuestionTokens(text string) []string {
+	runes := []rune(text)
+	refs := looseRefMatches(text)
+	words := make([]string, 0, len(refs)+4)
+	var word strings.Builder
+	flush := func() {
+		if word.Len() > 0 {
+			words = append(words, word.String())
+			word.Reset()
+		}
+	}
+	refIndex := 0
+	for i := 0; i < len(runes); {
+		if refIndex < len(refs) && i == refs[refIndex].start {
+			flush()
+			words = append(words, progressRefToken)
+			i = refs[refIndex].end
+			refIndex++
+			continue
+		}
+		if unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]) {
+			word.WriteRune(runes[i])
+		} else {
+			flush()
+		}
+		i++
+	}
+	flush()
+	return words
 }
 
 // hasActionRequest protects router-selected progress views from swallowing a
