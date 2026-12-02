@@ -357,19 +357,24 @@ func (w *InboxWorker) assistantProgressText(ctx context.Context, job assistantJo
 }
 
 var (
-	progressPhrases = []string{"toi dau", "den dau", "xong chua", "sao roi", "the nao roi", "dang chay", "how far", "status"}
-	progressWords   = map[string]bool{
-		"chay": true, "toi": true, "den": true, "dau": true, "roi": true,
-		"r": true, "xong": true, "chua": true, "sao": true, "the": true,
-		"nao": true, "how": true, "far": true, "is": true, "it": true,
-		"status": true, "task": true, "do": true, "nay": true, "viec": true,
-		"cong": true, "worker": true, "dang": true, "lam": true, "gi": true,
-		"duoc": true, "e": true, "em": true, "a": true, "anh": true,
-		"oi": true, "vay": true, "nhi": true, "nha": true, "ha": true,
-		"va": true, "voi": true, "cai": true, "con": true, "check": true,
-		"giup": true, "xem": true, "coi": true, "wf": true,
-		"co": true, "khong": true, "ko": true, "k": true, "hoi": true,
-		"workflow": true, "job": true, "ay": true, "day": true, "luc": true,
+	progressPhrases = [][]string{
+		{"toi", "dau"}, {"den", "dau"}, {"xong", "chua"}, {"sao", "roi"},
+		{"the", "nao", "roi"}, {"dang", "chay"}, {"how", "far"}, {"status"},
+	}
+	progressPrefixWords = map[string]bool{
+		"worker": true, "task": true, "viec": true, "cong": true, "cai": true,
+		"do": true, "nay": true, "ay": true, "check": true, "giup": true,
+		"xem": true, "coi": true, "a": true, "anh": true, "e": true,
+		"em": true, "oi": true, "va": true, "voi": true, "con": true,
+		"co": true, "nao": true, "dang": true, "chay": true, "lam": true,
+		"job": true, "workflow": true, "wf": true, "hoi": true, "luc": true,
+		"the": true,
+	}
+	progressSuffixWords = map[string]bool{
+		"roi": true, "r": true, "chua": true, "vay": true, "nhi": true,
+		"nha": true, "ha": true, "e": true, "em": true, "a": true,
+		"anh": true, "khong": true, "ko": true, "k": true, "oi": true,
+		"is": true, "it": true, "chay": true, "the": true, "nao": true,
 	}
 	actionRequestWords = map[string]bool{
 		"thi": true, "luon": true, "tiep": true, "di": true, "merge": true,
@@ -422,22 +427,38 @@ func isProgressQuestion(text string) bool {
 	if len(words) == 0 {
 		return false
 	}
-	folded := strings.Join(words, " ")
-	found := false
-	for _, phrase := range progressPhrases {
-		if strings.Contains(folded, phrase) {
-			found = true
-			break
+	phraseStart, phraseLen, matches := -1, 0, 0
+	for i := range words {
+		for _, phrase := range progressPhrases {
+			if i+len(phrase) > len(words) {
+				continue
+			}
+			equal := true
+			for j := range phrase {
+				if words[i+j] != phrase[j] {
+					equal = false
+					break
+				}
+			}
+			if equal {
+				phraseStart, phraseLen = i, len(phrase)
+				matches++
+			}
 		}
 	}
-	if !found {
+	if matches != 1 {
 		return false
 	}
-	for i, word := range words {
-		if !progressWords[word] {
+	for i, word := range words[:phraseStart] {
+		if !progressPrefixWords[word] {
 			return false
 		}
-		if word == "lam" && (i+1 == len(words) || (words[i+1] != "toi" && words[i+1] != "den" && words[i+1] != "xong")) {
+		if word == "lam" && i != phraseStart-1 {
+			return false
+		}
+	}
+	for _, word := range words[phraseStart+phraseLen:] {
+		if !progressSuffixWords[word] {
 			return false
 		}
 	}
