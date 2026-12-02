@@ -221,12 +221,12 @@ func TestGD2ClickUpCommentContextIsIDsOnly(t *testing.T) {
 	})
 	t.Run("reply to a comment message", func(t *testing.T) {
 		e := newB1Env(b1States(0))
-		e.w.d.CommentLinks = &gd2Links{byMsg: map[int64]CommentLink{9: {WorkspaceID: p4WS, IntegrationID: b1Bot, ChatID: b1Chat, MessageID: 9, TaskID: "86abc", CommentID: "Af12"}}}
+		e.w.d.CommentLinks = &gd2Links{byMsg: map[int64]CommentLink{9: {WorkspaceID: p4WS, IntegrationID: b1Bot, ChatID: b1Chat, MessageID: 9, TaskID: "86abc", CommentID: "90210"}}}
 		if out := e.say(t, 0, 9, "trả lời giúp"); out.code != "assistant_queued" {
 			t.Fatalf("out=%+v", out)
 		}
 		job, ok := e.job()
-		want := "[Context] ClickUp comment Af12 on task 86abc; use clickup_read_task.\n" + replyCommentContext("86abc")
+		want := gd2LinkedContext("86abc", "90210")
 		if !ok || job.replyContext != want || job.text != "trả lời giúp" {
 			t.Fatalf("job=%+v", job)
 		}

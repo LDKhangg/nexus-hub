@@ -221,7 +221,7 @@ func TestP10T1_LinkedReplyDraftCarriesParentComment(t *testing.T) {
 		t.Fatalf("outcome %+v", out)
 	}
 	job := x.queuedJob(t)
-	if job.replyContext != replyCommentContext(p10Task) || job.u.ReplyToMessageID != 900 {
+	if job.replyContext != gd2LinkedContext(p10Task, "90017") || job.u.ReplyToMessageID != 900 {
 		t.Fatalf("job %+v", job)
 	}
 	x.runJob(t, job)
@@ -242,7 +242,7 @@ func TestP10T1_CommentCommandDraftCarriesParentComment(t *testing.T) {
 		t.Fatalf("outcome %+v", out)
 	}
 	job := x.queuedJob(t)
-	if job.replyContext != replyCommentContext(p10Task) || job.topicContext == "" {
+	if job.replyContext != gd2LinkedContext(p10Task, "90017") || job.topicContext == "" {
 		t.Fatalf("job %+v", job)
 	}
 	x.runJob(t, job)

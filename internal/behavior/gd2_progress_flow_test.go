@@ -212,7 +212,8 @@ func TestGD2StatusUnchangedAndHelpListsProgress(t *testing.T) {
 		t.Fatalf("/status=%q", got)
 	}
 	e.cmd(0, 0, "/status", "WF-999")
-	if got := e.m.last(t).Text; got != msgNotFound {
+	const baselineNotFound = "Không tìm thấy workflow đang hoạt động phù hợp. Hãy ghi rõ mã WF-id, ví dụ: WF-123 <nội dung>."
+	if got := e.m.last(t).Text; got != baselineNotFound {
 		t.Fatalf("/status unknown=%q", got)
 	}
 

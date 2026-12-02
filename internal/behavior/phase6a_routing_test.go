@@ -655,7 +655,9 @@ func TestPhase6aUsageLogHasNoText(t *testing.T) {
 		// Fix R-3: router usage fields.
 		"router_model": true, "router_input_tokens": true, "router_output_tokens": true, "router_cache_read_tokens": true, "router_cache_write_tokens": true,
 		// Hotfix: fixed router failure code.
-		"router_error": true}
+		"router_error": true,
+		// GD2 P2b L4/L6: counters only.
+		"images": true, "fetches": true}
 	for i, line := range turns {
 		for k := range allowed {
 			if _, ok := line[k]; !ok {

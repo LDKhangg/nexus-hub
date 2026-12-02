@@ -218,12 +218,12 @@ func TestGD2PhotoContextMatchesTextTurn(t *testing.T) {
 
 	t.Run("reply to a ClickUp comment message", func(t *testing.T) {
 		e := newB1Env(b1States(0))
-		e.w.d.CommentLinks = &gd2Links{byMsg: map[int64]CommentLink{9: {WorkspaceID: p4WS, IntegrationID: b1Bot, ChatID: b1Chat, MessageID: 9, TaskID: "86abc", CommentID: "Af12"}}}
+		e.w.d.CommentLinks = &gd2Links{byMsg: map[int64]CommentLink{9: {WorkspaceID: p4WS, IntegrationID: b1Bot, ChatID: b1Chat, MessageID: 9, TaskID: "86abc", CommentID: "90210"}}}
 		u := stage(e, 0, "")
 		u.ReplyToMessageID = 9
 		out := e.w.assistantPhoto(context.Background(), u, e.to(0), "owner", "corr")
 		job, ok := e.job()
-		want := clickUpCommentReadContext("86abc", "Af12") + "\n" + replyCommentContext("86abc")
+		want := gd2LinkedContext("86abc", "90210")
 		if out.code != "assistant_queued" || !ok || job.replyContext != want {
 			t.Fatalf("out=%+v reply=%q want=%q", out, job.replyContext, want)
 		}

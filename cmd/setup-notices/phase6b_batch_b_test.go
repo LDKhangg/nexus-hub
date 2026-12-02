@@ -336,6 +336,7 @@ func TestPhase6bB1_RouteEvalMatching(t *testing.T) {
 		switch c.expected {
 		case "answer", "work", "deep":
 			groups[c.expected]++
+		case "progress", "start_work", "clarify":
 		default:
 			t.Fatalf("built-in case with expectation %q", c.expected)
 		}

@@ -60,11 +60,18 @@ func TestGD2ProgressRouterDecisionAndTargetSafety(t *testing.T) {
 	if err != nil || d.route != routeAnswer || d.intent != routeProgress || d.reply != "" {
 		t.Fatalf("decision=%+v err=%v", d, err)
 	}
-	for _, raw := range []string{
-		`{"route":"answer","reply":"fabricated","tier":"none","intent":"progress"}`,
-		`{"route":"escalate","reply":"","tier":"work","intent":"progress"}`,
+	// D6: a progress decision with a non-empty reply is accepted, the reply is
+	// never kept (so never shown).
+	d, err = parseRouterDecisionWithCandidates([]byte(`{"route":"answer","reply":"fabricated","tier":"none","intent":"progress"}`), 1)
+	if err != nil || d.intent != routeProgress || d.reply != "" {
+		t.Fatalf("progress with reply: decision=%+v err=%v", d, err)
+	}
+	for raw, code := range map[string]string{
+		`{"route":"escalate","reply":"","tier":"work","intent":"progress"}`: routerErrBadIntent,
+		`{"route":"answer","reply":"","tier":"work","intent":"progress"}`:   routerErrBadTier,
+		`{"route":"answer","reply":"","tier":"deep","intent":"progress"}`:   routerErrBadTier,
 	} {
-		if _, err := parseRouterDecisionWithCandidates([]byte(raw), 1); routerErrorCode(err) != routerErrBadIntent {
+		if _, err := parseRouterDecisionWithCandidates([]byte(raw), 1); routerErrorCode(err) != code {
 			t.Fatalf("raw=%s err=%v", raw, err)
 		}
 	}
