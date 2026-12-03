@@ -232,7 +232,7 @@ func run() error {
 		workerNotifier = behavior.NewWorkerNotifier(behavior.WorkerNotifierDeps{
 			Routes: taskStore, Messenger: messenger, Topics: topics, Approvals: behaviors,
 			Devices: workerStore, Telemetry: workerStore, Profiles: behaviors, Thresholds: thresholds, Waker: taskStore,
-			ReportButtons: reports,
+			Sessions: taskStore, ReportButtons: reports,
 		})
 		step := &behavior.WorkerRunStep{Jobs: workerStore, Routes: taskStore, Instructions: ag.conversations, Queued: workerNotifier}
 		if err := step.Register(reg); err != nil {

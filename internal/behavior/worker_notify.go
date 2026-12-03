@@ -53,6 +53,10 @@ const (
 	msgSessionCloseInterrupted = "Dọn phiên bị gián đoạn; em sẽ làm tiếp khi máy giữ phiên online lại."
 )
 
+type workerSessionReader interface {
+	SessionContext(context.Context, string, string) (WorkSession, error)
+}
+
 // Waiting notice states kept on the route so a notice is sent once.
 const (
 	workerNoticeOffline = "offline"
@@ -70,6 +74,7 @@ type WorkerNotifierDeps struct {
 	Profiles   ProfileStore
 	Thresholds WorkerThresholds
 	Waker      LocalTaskWaker
+	Sessions   workerSessionReader
 	// ReportButtons adds "📤 Đăng lên ClickUp" to the final report of a
 	// /task job on a ClickUp task. Nil: no button.
 	ReportButtons ExecutionReportButtons
@@ -239,6 +244,11 @@ func (n *WorkerNotifier) notifyFailedSessionClose(ctx context.Context, kind stri
 	text := msgSessionCloseFailed
 	if kind == WorkerChangeInterrupted {
 		text = msgSessionCloseInterrupted
+	} else if n.d.Sessions != nil {
+		session, err := n.d.Sessions.SessionContext(ctx, job.WorkspaceID, p.Session.Key)
+		if err == nil && session.State == WorkSessionClosed {
+			text = fmt.Sprintf("Phiên đã tự đóng; worktree trên máy giữ phiên có thể vẫn còn, branch vẫn giữ: %s.", session.Branch)
+		}
 	}
 	_, err := n.d.Messenger.SendMessage(ctx, ChatRef{WorkspaceID: to.WorkspaceID, IntegrationID: to.IntegrationID, ChatID: to.ChatID, ThreadID: to.ThreadID}, OutMessage{Text: text})
 	if err != nil {
