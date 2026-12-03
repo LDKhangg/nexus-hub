@@ -12,6 +12,12 @@ ORDER BY created_at DESC LIMIT 1;
 SELECT * FROM public.work_sessions
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
 
+-- name: GetWorkSessionByExecution :one
+SELECT * FROM public.work_sessions
+WHERE workspace_id = sqlc.arg(workspace_id) AND current_execution_id = sqlc.arg(current_execution_id)
+  AND state = 'open'
+ORDER BY updated_at DESC LIMIT 1;
+
 -- name: CountOpenWorkSessions :one
 SELECT count(*) FROM public.work_sessions
 WHERE workspace_id = sqlc.arg(workspace_id) AND state <> 'closed';

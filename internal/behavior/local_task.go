@@ -248,6 +248,7 @@ type localJobPayload struct {
 	TaskID             string          `json:"task_id"`
 	ClickUpTaskID      string          `json:"clickup_task_id"`
 	Title              string          `json:"title"`
+	AcceptanceHint     string          `json:"acceptance_hint,omitempty"`
 	Instruction        string          `json:"instruction"`
 	InstructionVersion int64           `json:"instruction_version"`
 	Session            *SessionPayload `json:"session,omitempty"`

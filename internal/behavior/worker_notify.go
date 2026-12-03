@@ -207,6 +207,26 @@ func (n *WorkerNotifier) handle(ctx context.Context, e workerNotice) {
 
 func (n *WorkerNotifier) finished(ctx context.Context, route LocalTaskRoute, job WorkerJob) {
 	ref := workflow.FormatRef(job.ExecutionID)
+	if route.Mode == "publish" {
+		switch job.State {
+		case WorkerJobSucceeded:
+			branch, pr := route.Repo, ""
+			if job.Result != nil {
+				branch, pr = job.Result.Branch, job.Result.PRURL
+			}
+			n.say(ctx, route, fmt.Sprintf("Đã đẩy %s · PR nháp: %s", branch, pr), nil)
+		case WorkerJobFailed, WorkerJobNeedsInput, WorkerJobInterrupted:
+			n.say(ctx, route, workerFailureText(job.Result), nil)
+		case WorkerJobCancelled:
+			n.say(ctx, route, ref+": đã huỷ.", nil)
+		}
+		if (job.State == WorkerJobSucceeded || job.State == WorkerJobCancelled) && n.d.Waker != nil {
+			if err := n.d.Waker.WakeWorkerStep(ctx, job.WorkspaceID, job.ExecutionID, job.StepID); err != nil && !errors.Is(err, workflow.ErrNotEligible) {
+				log.Print("worker notifier: workflow step not woken; the reconciler retries")
+			}
+		}
+		return
+	}
 	switch job.State {
 	case WorkerJobSucceeded:
 		n.say(ctx, route, ref+": hoàn tất.\n"+workerResultText(job.Result), n.reportRow(ctx, route, job))

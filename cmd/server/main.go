@@ -238,7 +238,7 @@ func run() error {
 		if err := step.Register(reg); err != nil {
 			return err
 		}
-		return registerOrchestratorSteps(&orchPorts, reg, pool, store, s, ag, behaviors, messenger, topics, workerStore, taskStore, integrations, redactor, clickUpDrafts, workerNotifier, policyGates)
+		return registerOrchestratorSteps(&orchPorts, reg, pool, store, s, ag, behaviors, messenger, topics, workerStore, taskStore, integrations, redactor, clickUpDrafts, workerNotifier, policyGates, sessionStore, workerStore)
 	})
 	if err != nil {
 		return err

@@ -67,6 +67,18 @@ func (s *WorkSessionStore) ByTopic(ctx context.Context, workspaceID string, chat
 	return mapWorkSession(row), nil
 }
 
+func (s *WorkSessionStore) SessionForExecution(ctx context.Context, workspaceID string, executionID int64) (behavior.WorkSession, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil || executionID <= 0 {
+		return behavior.WorkSession{}, behavior.ErrNotFound
+	}
+	row, err := s.q.GetWorkSessionByExecution(ctx, sqlc.GetWorkSessionByExecutionParams{WorkspaceID: ws, CurrentExecutionID: pgtype.Int8{Int64: executionID, Valid: true}})
+	if err != nil {
+		return behavior.WorkSession{}, notFound(err)
+	}
+	return mapWorkSession(row), nil
+}
+
 func (s *WorkSessionStore) CountOpen(ctx context.Context, workspaceID string) (int, error) {
 	ws, err := parseDBID(workspaceID)
 	if err != nil {

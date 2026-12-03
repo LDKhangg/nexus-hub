@@ -728,7 +728,7 @@ func planFromRecords(tasks []PlanTaskRecord) Plan {
 	for _, t := range tasks {
 		p.Tasks = append(p.Tasks, PlanTask{
 			Key: t.Key, Title: t.Title, Capabilities: slices.Clone(t.Capabilities), DependsOn: slices.Clone(t.DependsOn),
-			Priority: t.Priority, Complexity: t.Complexity, Executor: t.Executor, Merge: cloneMerge(t.Merge),
+			Priority: t.Priority, Complexity: t.Complexity, AcceptanceHint: t.AcceptanceHint, Executor: t.Executor, Merge: cloneMerge(t.Merge),
 		})
 	}
 	if order, ok := topoOrder(p.Tasks); ok {
@@ -872,7 +872,7 @@ func (r *stepRun) storePlan(version int, p Plan, carried []PlanTaskRecord, u Usa
 		}
 		records = append(records, PlanTaskRecord{
 			Key: t.Key, Title: t.Title, Capabilities: slices.Clone(t.Capabilities), DependsOn: slices.Clone(t.DependsOn),
-			Priority: t.Priority, Complexity: t.Complexity, Executor: t.Executor, Merge: cloneMerge(t.Merge), State: state,
+			Priority: t.Priority, Complexity: t.Complexity, AcceptanceHint: t.AcceptanceHint, Executor: t.Executor, Merge: cloneMerge(t.Merge), State: state,
 		})
 	}
 	budget, _ := json.Marshal(p.Budget)
@@ -1252,6 +1252,7 @@ type workerJobPayload struct {
 	TaskID             string `json:"task_id"`
 	ClickUpTaskID      string `json:"clickup_task_id"`
 	Title              string `json:"title"`
+	AcceptanceHint     string `json:"acceptance_hint,omitempty"`
 	Instruction        string `json:"instruction"`
 	InstructionVersion int64  `json:"instruction_version"`
 }
@@ -1375,7 +1376,7 @@ func (r *stepRun) createJob(t PlanTaskRecord, repo string) (WorkerJob, error) {
 	}
 	payload, err := json.Marshal(workerJobPayload{
 		Repo: repo, TaskID: display, ClickUpTaskID: r.route.ClickUpTaskID, Title: t.Title,
-		Instruction: text, InstructionVersion: version,
+		AcceptanceHint: t.AcceptanceHint, Instruction: text, InstructionVersion: version,
 	})
 	if err != nil {
 		return WorkerJob{}, &workflow.StepError{Code: ReasonStorageUnavailable}

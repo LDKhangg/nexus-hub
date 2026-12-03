@@ -900,7 +900,7 @@ func orchestratorStepSettings(s settings.Settings) orchestrator.StepSettings {
 func registerOrchestratorSteps(ports *orchestratorPorts, reg *workflow.Registry, pool *pgxpool.Pool, store *storage.WorkflowStore, s settings.Settings, ag agentServices,
 	behaviors *storage.BehaviorStore, messenger behavior.Messenger, topics orchestratorTopics, jobs behavior.LocalTaskJobs, tasks *storage.WorkerTaskStore,
 	integrations *storage.IntegrationRepository, redactor *agent.Redactor, drafts *behavior.ClickUpDrafts, queued behavior.WorkerJobQueued,
-	gates *behavior.PolicyGates) error {
+	gates *behavior.PolicyGates, sessions *storage.WorkSessionStore, sessionJobs behavior.SessionJobCreator) error {
 	plans, err := storage.NewOrchestratorStore(pool)
 	if err != nil {
 		return err
@@ -952,7 +952,7 @@ func registerOrchestratorSteps(ports *orchestratorPorts, reg *workflow.Registry,
 		Template: *template, Registry: orchestrator.NewCapabilityRegistry(), Plans: plans, Steps: store,
 		Instructions: ag.conversations, Routes: routes,
 		Repos:     behavior.OrchestratorRepos{Starter: tasks, Memory: tasks},
-		Jobs:      behavior.OrchestratorJobs{Jobs: jobs, Routes: tasks, Queued: queued},
+		Jobs:      behavior.OrchestratorJobs{Jobs: jobs, Routes: tasks, Queued: queued, Sessions: sessions, SessionRoutes: tasks, SessionJobs: sessionJobs},
 		Owner:     owner,
 		Executors: executors,
 		Settings:  orchestratorStepSettings(s),

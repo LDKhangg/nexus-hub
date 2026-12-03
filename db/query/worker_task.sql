@@ -81,12 +81,12 @@ LIMIT sqlc.arg(row_limit);
 -- REQ-12): the same row a local task has, so the job gets the same topic
 -- messages, progress message and Retry/Cancel buttons. One row per
 -- execution: a later job of the execution starts a new progress message.
-INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, instruction_version)
+INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, instruction_version, session_id, mode)
 VALUES (sqlc.arg(workspace_id), sqlc.arg(execution_id), sqlc.arg(integration_id), sqlc.arg(chat_id), sqlc.arg(thread_id),
-        sqlc.arg(repo), sqlc.arg(task_ref), sqlc.arg(clickup_task_id), sqlc.arg(instruction_version))
+        sqlc.arg(repo), sqlc.arg(task_ref), sqlc.arg(clickup_task_id), sqlc.arg(instruction_version), sqlc.narg(session_id), sqlc.arg(mode))
 ON CONFLICT (workspace_id, execution_id) DO UPDATE
 SET repo = EXCLUDED.repo, progress_message_id = 0, progress_job_attempt = 0, waiting_notice = '',
-    instruction_version = EXCLUDED.instruction_version;
+    instruction_version = EXCLUDED.instruction_version, session_id = EXCLUDED.session_id, mode = EXCLUDED.mode;
 
 -- name: ListWorkerJobsOfEndedExecutions :many
 -- Unfinished jobs whose execution already ended (cancelled by the owner,

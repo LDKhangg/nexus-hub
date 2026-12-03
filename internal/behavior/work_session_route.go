@@ -1,0 +1,196 @@
+package behavior
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/LDKhangg/nexus-hub/internal/domain"
+	"github.com/LDKhangg/nexus-hub/internal/workflow"
+)
+
+const (
+	msgSessionAdded = "Đã thêm vào việc đang chạy."
+	msgSessionWait  = "Việc hiện tại chưa xong; chờ xong rồi đẩy branch."
+)
+
+func (w *InboxWorker) openWorkSession(ctx context.Context, u InboundUpdate) (WorkSession, bool) {
+	s := w.d.WorkSessions
+	if s == nil || s.Store == nil || u.ThreadID <= 0 {
+		return WorkSession{}, false
+	}
+	session, err := s.Store.ByTopic(ctx, u.WorkspaceID, u.ChatID, u.ThreadID)
+	return session, err == nil && session.State == WorkSessionOpen
+}
+
+func (w *InboxWorker) sessionExecutionRunning(ctx context.Context, session WorkSession) bool {
+	if session.CurrentExecutionID <= 0 {
+		return false
+	}
+	r := w.workflowReader()
+	if r == nil {
+		return true
+	}
+	detail, err := r.GetExecutionDetail(ctx, session.WorkspaceID, session.CurrentExecutionID)
+	return err != nil || !detail.State.IsTerminal()
+}
+
+func isSessionPush(text string) bool {
+	words := strings.Fields(foldVietnamese(strings.TrimSpace(text)))
+	for len(words) > 0 {
+		switch words[len(words)-1] {
+		case "e", "em", "nha", "di":
+			words = words[:len(words)-1]
+			continue
+		}
+		if len(words) >= 2 && words[len(words)-2] == "giup" && words[len(words)-1] == "a" {
+			words = words[:len(words)-2]
+			continue
+		}
+		break
+	}
+	switch strings.Join(words, " ") {
+	case "push", "push di", "tao pr", "mo pr", "day len", "push len", "tao pull request":
+		return true
+	}
+	return false
+}
+
+func sessionRouterLine(session WorkSession, state, summary string) string {
+	summary = capRunes(oneLine(summary, 120), 120)
+	line := fmt.Sprintf("session: repo=%s branch=%s last=%s summary=%s", session.Repo, session.Branch, state, summary)
+	for len(line) > 300 && summary != "" {
+		_, n := utf8.DecodeLastRuneInString(summary)
+		summary = summary[:len(summary)-n]
+		line = fmt.Sprintf("session: repo=%s branch=%s last=%s summary=%s", session.Repo, session.Branch, state, summary)
+	}
+	if len(line) > 300 {
+		for len(line) > 300 {
+			_, n := utf8.DecodeLastRuneInString(line)
+			line = line[:len(line)-n]
+		}
+	}
+	return line
+}
+
+func (w *InboxWorker) workSessionText(ctx context.Context, u InboundUpdate, to ChatRef, actor, corr, text string, session WorkSession) (outcome, bool) {
+	if w.sessionExecutionRunning(ctx, session) {
+		if isSessionPush(text) {
+			return w.reply(ctx, to, msgSessionWait, "session_busy"), true
+		}
+		if w.d.Conversations == nil {
+			return w.reply(ctx, to, msgFailed, "not_available"), true
+		}
+		_, err := w.d.Conversations.AppendInstruction(ctx, workflow.InstructionRequest{WorkspaceID: u.WorkspaceID,
+			ExecutionID: session.CurrentExecutionID, Text: text, ConversationID: conversationFromContext(ctx).id, TelegramUpdateID: u.UpdateID})
+		if err != nil {
+			return w.reply(ctx, to, msgFailed, "handler_failed"), true
+		}
+		return w.reply(ctx, to, msgSessionAdded, ""), true
+	}
+	if isSessionPush(text) {
+		return w.startSessionLocalTask(ctx, u, to, text, session, "publish"), true
+	}
+	state, summary := "none", ""
+	if session.CurrentExecutionID > 0 {
+		if view, viewErr := w.loadProgressView(ctx, u.WorkspaceID, session.CurrentExecutionID); viewErr == nil {
+			state, summary = view.State, view.Title
+		}
+	}
+	line := sessionRouterLine(session, state, summary)
+	a := w.d.Assistant
+	if a == nil || a.Models == nil || a.FastModel == "" {
+		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: assistantTierWork}), true
+	}
+	p, err := a.Models(ctx, u.WorkspaceID)
+	jp, ok := p.(domain.JSONProvider)
+	if err != nil || !ok {
+		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: assistantTierWork}), true
+	}
+	hist, _ := a.threadHistoryFor(u.WorkspaceID, u.IntegrationID, u.ChatID, u.ThreadID)
+	d, _, routeErr := a.route(ctx, jp, hist.messagesForTurns(a.historyTurns()), line+"\n"+text, 0)
+	if routeErr != nil {
+		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: assistantTierWork}), true
+	}
+	switch d.intent {
+	case routeClarify, routeAnswer:
+		return w.reply(ctx, to, d.reply, ""), true
+	case routeProgress:
+		if session.CurrentExecutionID > 0 {
+			return w.replyProgressView(ctx, u.WorkspaceID, to, session.CurrentExecutionID), true
+		}
+		return w.reply(ctx, to, "Chưa có việc nào đang chạy trong phiên.", ""), true
+	case routeStartWork:
+		return w.startSessionLocalTask(ctx, u, to, text, session, "run"), true
+	case "work", "deep":
+		if d.size == "small" || d.size == "medium" {
+			return w.startSessionLocalTask(ctx, u, to, text, session, "run"), true
+		}
+		if d.size == "large" {
+			return w.startSessionPlan(ctx, u, to, text, session), true
+		}
+	}
+	tier := assistantTierWork
+	if d.intent == routeDeep {
+		tier = assistantTierDeep
+	}
+	return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: tier}), true
+}
+
+func (w *InboxWorker) startSessionLocalTask(ctx context.Context, u InboundUpdate, to ChatRef, text string, session WorkSession, mode string) outcome {
+	if w.d.LocalTasks == nil || w.d.Conversations == nil || w.d.WorkSessions == nil {
+		return w.reply(ctx, to, msgNotAvailable, "not_available")
+	}
+	conversation, err := w.ensureConversation(ctx, to)
+	if err != nil || conversation.ID <= 0 {
+		return w.reply(ctx, to, msgFailed, "handler_failed")
+	}
+	id, err := w.d.WorkSessions.Store.LockForStart(ctx, u.WorkspaceID, session.ID, func(locked WorkSession) (int64, error) {
+		exec, startErr := w.d.LocalTasks.StartLocalTask(ctx, LocalTaskRequest{WorkspaceID: u.WorkspaceID, IntegrationID: u.IntegrationID,
+			ChatID: u.ChatID, UpdateID: u.UpdateID, Repo: locked.Repo, SessionID: locked.ID, Mode: mode})
+		if startErr != nil {
+			return 0, startErr
+		}
+		_, startErr = w.d.Conversations.AppendInstruction(ctx, workflow.InstructionRequest{WorkspaceID: u.WorkspaceID,
+			ExecutionID: exec.ID, Text: text, ConversationID: conversation.ID, TelegramUpdateID: u.UpdateID})
+		return exec.ID, startErr
+	})
+	if errors.Is(err, ErrSessionBusy) {
+		return w.reply(ctx, to, msgSessionWait, "session_busy")
+	}
+	if err != nil {
+		return w.reply(ctx, to, msgFailed, "handler_failed")
+	}
+	_ = w.d.Conversations.BindWorkflow(ctx, u.WorkspaceID, conversation.ID, id, "session")
+	message := fmt.Sprintf("▶ Đang làm (%s)…", workflow.FormatRef(id))
+	if view, viewErr := w.loadProgressView(ctx, u.WorkspaceID, id); viewErr == nil {
+		message += "\n\n" + view.Checklist(w.progressLocation(ctx, u.WorkspaceID))
+	}
+	return w.reply(ctx, to, message, "")
+}
+
+func (w *InboxWorker) startSessionPlan(ctx context.Context, u InboundUpdate, to ChatRef, text string, session WorkSession) outcome {
+	if w.d.WorkSessions == nil {
+		return w.reply(ctx, to, msgNotAvailable, "not_available")
+	}
+	conversation, err := w.ensureConversation(ctx, to)
+	if err != nil || conversation.ID <= 0 {
+		return w.reply(ctx, to, msgFailed, "handler_failed")
+	}
+	id, err := w.d.WorkSessions.Store.LockForStart(ctx, u.WorkspaceID, session.ID, func(locked WorkSession) (int64, error) {
+		exec, status := w.startPlan(ctx, u, TaskRef{}, locked.Repo, text, conversation.ID)
+		if status != "" {
+			return 0, errors.New(status)
+		}
+		return exec.ID, nil
+	})
+	if errors.Is(err, ErrSessionBusy) {
+		return w.reply(ctx, to, msgSessionWait, "session_busy")
+	}
+	if err != nil {
+		return w.reply(ctx, to, msgFailed, "handler_failed")
+	}
+	return w.reply(ctx, to, fmt.Sprintf("%s: đã nhận, đang lập kế hoạch…", workflow.FormatRef(id)), "")
+}

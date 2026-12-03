@@ -74,6 +74,11 @@ func (w *InboxWorker) workflowOrAssistant(ctx context.Context, u InboundUpdate, 
 		return w.reply(ctx, to, msgAssistantGone, "assistant_text_gone")
 	}
 	trimmed := strings.TrimSpace(text)
+	if session, found := w.openWorkSession(ctx, u); found {
+		if out, handled := w.workSessionText(ctx, u, to, actor, corr, text, session); handled {
+			return out
+		}
+	}
 	// A reply to a message showing a ClickUp comment is always for the
 	// assistant: it never becomes a worker note or a clarification.
 	if linked && trimmed != "" && !strings.HasPrefix(trimmed, "/") {
@@ -197,6 +202,14 @@ func leadingWorkflowInstruction(text string) (int64, string, bool) {
 
 func (w *InboxWorker) workflowControlCommand(ctx context.Context, u InboundUpdate, to ChatRef, actor, corr string) outcome {
 	args := strings.TrimSpace(u.Args)
+	if args == "" && (u.Command == "/progress" || u.Command == "/status") {
+		if session, ok := w.openWorkSession(ctx, u); ok && session.CurrentExecutionID > 0 {
+			if u.Command == "/progress" {
+				return w.replyProgressView(ctx, u.WorkspaceID, to, session.CurrentExecutionID)
+			}
+			return w.handleWorkflowRequest(ctx, u, to, actor, corr, "status", "", session.CurrentExecutionID)
+		}
+	}
 	switch u.Command {
 	case "/list":
 		if args != "" {

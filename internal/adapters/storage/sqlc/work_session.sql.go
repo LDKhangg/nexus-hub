@@ -100,6 +100,40 @@ func (q *Queries) GetWorkSession(ctx context.Context, arg GetWorkSessionParams) 
 	return i, err
 }
 
+const getWorkSessionByExecution = `-- name: GetWorkSessionByExecution :one
+SELECT id, workspace_id, chat_id, thread_id, repo, name, branch, executor_session_id, device_id, state, current_execution_id, created_at, updated_at, closed_at FROM public.work_sessions
+WHERE workspace_id = $1 AND current_execution_id = $2
+  AND state = 'open'
+ORDER BY updated_at DESC LIMIT 1
+`
+
+type GetWorkSessionByExecutionParams struct {
+	WorkspaceID        pgtype.UUID
+	CurrentExecutionID pgtype.Int8
+}
+
+func (q *Queries) GetWorkSessionByExecution(ctx context.Context, arg GetWorkSessionByExecutionParams) (WorkSession, error) {
+	row := q.db.QueryRow(ctx, getWorkSessionByExecution, arg.WorkspaceID, arg.CurrentExecutionID)
+	var i WorkSession
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ChatID,
+		&i.ThreadID,
+		&i.Repo,
+		&i.Name,
+		&i.Branch,
+		&i.ExecutorSessionID,
+		&i.DeviceID,
+		&i.State,
+		&i.CurrentExecutionID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ClosedAt,
+	)
+	return i, err
+}
+
 const getWorkSessionByTopic = `-- name: GetWorkSessionByTopic :one
 SELECT id, workspace_id, chat_id, thread_id, repo, name, branch, executor_session_id, device_id, state, current_execution_id, created_at, updated_at, closed_at FROM public.work_sessions
 WHERE workspace_id = $1 AND chat_id = $2 AND thread_id = $3

@@ -419,9 +419,17 @@ func (s *WorkerTaskStore) EnsureOrchestratedRoute(ctx context.Context, route beh
 		len(route.TaskRef) > 64 || len(route.ClickUpTaskID) > 64 || route.InstructionVersion < 0 {
 		return invalid("orchestrated worker route")
 	}
+	var sessionID pgtype.UUID
+	if route.SessionID != "" {
+		sessionID, err = parseDBID(route.SessionID)
+		if err != nil {
+			return invalid("session_id")
+		}
+	}
 	return s.q.UpsertOrchestratedWorkerRoute(ctx, sqlc.UpsertOrchestratedWorkerRouteParams{
 		WorkspaceID: ws, ExecutionID: route.ExecutionID, IntegrationID: integration, ChatID: route.ChatID, ThreadID: route.ThreadID,
 		Repo: route.Repo, TaskRef: route.TaskRef, ClickupTaskID: route.ClickUpTaskID, InstructionVersion: route.InstructionVersion,
+		SessionID: sessionID, Mode: defaultStr(route.Mode, "run"),
 	})
 }
 

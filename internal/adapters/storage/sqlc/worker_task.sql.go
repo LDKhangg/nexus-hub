@@ -401,12 +401,12 @@ func (q *Queries) SetWorkerTaskWaitingNotice(ctx context.Context, arg SetWorkerT
 }
 
 const upsertOrchestratedWorkerRoute = `-- name: UpsertOrchestratedWorkerRoute :exec
-INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, instruction_version)
+INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, instruction_version, session_id, mode)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9)
+        $6, $7, $8, $9, $10, $11)
 ON CONFLICT (workspace_id, execution_id) DO UPDATE
 SET repo = EXCLUDED.repo, progress_message_id = 0, progress_job_attempt = 0, waiting_notice = '',
-    instruction_version = EXCLUDED.instruction_version
+    instruction_version = EXCLUDED.instruction_version, session_id = EXCLUDED.session_id, mode = EXCLUDED.mode
 `
 
 type UpsertOrchestratedWorkerRouteParams struct {
@@ -419,6 +419,8 @@ type UpsertOrchestratedWorkerRouteParams struct {
 	TaskRef            string
 	ClickupTaskID      string
 	InstructionVersion int64
+	SessionID          pgtype.UUID
+	Mode               string
 }
 
 // The topic route of an orchestrated execution's worker job (Phase 10
@@ -436,6 +438,8 @@ func (q *Queries) UpsertOrchestratedWorkerRoute(ctx context.Context, arg UpsertO
 		arg.TaskRef,
 		arg.ClickupTaskID,
 		arg.InstructionVersion,
+		arg.SessionID,
+		arg.Mode,
 	)
 	return err
 }

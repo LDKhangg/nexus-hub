@@ -48,14 +48,15 @@ type PlanRecord struct {
 
 // PlanTaskRecord is a stored plan task. Title is a sanitized short title.
 type PlanTaskRecord struct {
-	PlanID       int64
-	Key          string
-	Title        string
-	Capabilities []string
-	DependsOn    []string
-	Priority     string
-	Complexity   string
-	Executor     string
+	PlanID         int64
+	Key            string
+	Title          string
+	Capabilities   []string
+	DependsOn      []string
+	Priority       string
+	Complexity     string
+	AcceptanceHint string
+	Executor       string
 	// Merge is the target of a github.merge task; nil for other tasks.
 	Merge        *MergeTarget
 	State        string

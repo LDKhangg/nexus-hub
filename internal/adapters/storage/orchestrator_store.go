@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/LDKhangg/nexus-hub/internal/adapters/storage/sqlc"
@@ -74,10 +75,11 @@ func mapOrchestratorPlan(r sqlc.OrchestratorPlan) orchestrator.PlanRecord {
 }
 
 func mapOrchestratorTask(r sqlc.OrchestratorPlanTask) orchestrator.PlanTaskRecord {
+	result, acceptanceHint := taskResultFromStorage(r.Result)
 	return orchestrator.PlanTaskRecord{
 		PlanID: r.PlanID, Key: r.Key, Title: r.Title, Capabilities: nonNil(r.Capabilities), DependsOn: nonNil(r.DependsOn),
-		Priority: r.Priority, Complexity: r.Complexity, Executor: r.Executor, State: r.State,
-		ResultStepID: r.ResultStepID, Result: json.RawMessage(r.Result), EvidenceRefs: refsFromJSON(r.EvidenceRefs),
+		Priority: r.Priority, Complexity: r.Complexity, AcceptanceHint: acceptanceHint, Executor: r.Executor, State: r.State,
+		ResultStepID: r.ResultStepID, Result: result, EvidenceRefs: refsFromJSON(r.EvidenceRefs),
 		Merge: mergeFromJSON(r.MergeTarget), UpdatedAt: r.UpdatedAt.Time,
 	}
 }
@@ -149,7 +151,7 @@ func (s *OrchestratorStore) InsertPlan(ctx context.Context, workspaceID string, 
 			WorkspaceID: ws, PlanID: row.ID, Key: t.Key, Title: t.Title,
 			Capabilities: nonNil(t.Capabilities), DependsOn: nonNil(t.DependsOn),
 			Priority: defaultStr(t.Priority, "normal"), Complexity: defaultStr(t.Complexity, "m"), Executor: t.Executor,
-			State: defaultStr(t.State, "PENDING"), ResultStepID: t.ResultStepID, Result: rawOrNil(t.Result), EvidenceRefs: refsJSON(t.EvidenceRefs),
+			State: defaultStr(t.State, "PENDING"), ResultStepID: t.ResultStepID, Result: storedTaskResult(t), EvidenceRefs: refsJSON(t.EvidenceRefs),
 			MergeTarget: merge,
 		}); err != nil {
 			return orchestrator.PlanRecord{}, topicError(err)
@@ -167,6 +169,31 @@ func rawOrNil(r json.RawMessage) []byte {
 		return nil
 	}
 	return []byte(r)
+}
+
+func storedTaskResult(t orchestrator.PlanTaskRecord) []byte {
+	if len(t.Result) > 0 {
+		return rawOrNil(t.Result)
+	}
+	hint := strings.TrimSpace(t.AcceptanceHint)
+	if hint == "" {
+		return nil
+	}
+	b, _ := json.Marshal(map[string]string{"acceptance_hint": hint})
+	return b
+}
+
+func taskResultFromStorage(raw []byte) (json.RawMessage, string) {
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(raw, &metadata) == nil && len(metadata) == 1 {
+		if value, ok := metadata["acceptance_hint"]; ok {
+			var hint string
+			if json.Unmarshal(value, &hint) == nil {
+				return nil, hint
+			}
+		}
+	}
+	return json.RawMessage(raw), ""
 }
 
 func defaultStr(v, def string) string {
@@ -199,7 +226,7 @@ func (s *OrchestratorStore) UpdateTask(ctx context.Context, workspaceID string, 
 	}
 	_, err = s.q.UpdateOrchestratorPlanTask(ctx, sqlc.UpdateOrchestratorPlanTaskParams{
 		WorkspaceID: ws, PlanID: t.PlanID, Key: t.Key, State: t.State, Executor: t.Executor,
-		ResultStepID: t.ResultStepID, Result: []byte(t.Result), EvidenceRefs: refsJSON(t.EvidenceRefs),
+		ResultStepID: t.ResultStepID, Result: storedTaskResult(t), EvidenceRefs: refsJSON(t.EvidenceRefs),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid("task")

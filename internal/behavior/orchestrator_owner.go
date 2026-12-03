@@ -253,9 +253,16 @@ func (w *InboxWorker) noteInstructionAdded(ctx context.Context, workspaceID stri
 // 7a /task job (Phase 10 REQ-12): its route is stored before the job is
 // created, and the "waiting for a machine" notice follows the creation.
 type OrchestratorJobs struct {
-	Jobs   LocalTaskJobs
-	Routes OrchestratorWorkerRoutes // nil: no topic messages for the job
-	Queued WorkerJobQueued          // nil: no waiting notice
+	Jobs          LocalTaskJobs
+	Routes        OrchestratorWorkerRoutes // nil: no topic messages for the job
+	Queued        WorkerJobQueued          // nil: no waiting notice
+	Sessions      OrchestratorSessionFinder
+	SessionRoutes SessionLocalTaskRoutes
+	SessionJobs   SessionJobCreator
+}
+
+type OrchestratorSessionFinder interface {
+	SessionForExecution(context.Context, string, int64) (WorkSession, error)
 }
 
 var _ orchestrator.WorkerJobs = OrchestratorJobs{}
@@ -277,7 +284,41 @@ func (a OrchestratorJobs) JobForStep(ctx context.Context, workspaceID string, ex
 }
 
 func (a OrchestratorJobs) CreateJob(ctx context.Context, workspaceID string, executionID int64, stepKey string, caps []string, payload json.RawMessage) (orchestrator.WorkerJob, error) {
-	j, err := a.Jobs.CreateJob(ctx, workspaceID, executionID, stepKey, caps, payload)
+	var j WorkerJob
+	var err error
+	if a.Sessions != nil && a.SessionRoutes != nil && a.SessionJobs != nil {
+		session, sessionErr := a.Sessions.SessionForExecution(ctx, workspaceID, executionID)
+		if sessionErr == nil {
+			var p localJobPayload
+			if json.Unmarshal(payload, &p) != nil {
+				return orchestrator.WorkerJob{}, ErrInvalid
+			}
+			history, historyErr := a.SessionRoutes.SessionHistory(ctx, workspaceID, session.ID)
+			if historyErr != nil {
+				return orchestrator.WorkerJob{}, historyErr
+			}
+			instruction := strings.TrimSpace(p.Instruction)
+			task := "Việc trong kế hoạch: " + p.Title
+			if p.AcceptanceHint != "" {
+				task += "\nTiêu chí chấp nhận: " + p.AcceptanceHint
+			}
+			p.Instruction = strings.TrimSpace(instruction + "\n\n" + task)
+			p.Session = &SessionPayload{Key: session.ID, Branch: session.Branch, Resume: session.ExecutorSessionID, History: history}
+			p.Mode = "run"
+			payload, err = json.Marshal(p)
+			if err != nil {
+				return orchestrator.WorkerJob{}, err
+			}
+			caps = append(append([]string{}, caps...), CapabilitySession)
+			j, err = a.SessionJobs.CreateSessionJob(ctx, workspaceID, executionID, stepKey, caps, payload, session.DeviceID)
+		} else if errors.Is(sessionErr, ErrNotFound) {
+			j, err = a.Jobs.CreateJob(ctx, workspaceID, executionID, stepKey, caps, payload)
+		} else {
+			return orchestrator.WorkerJob{}, sessionErr
+		}
+	} else {
+		j, err = a.Jobs.CreateJob(ctx, workspaceID, executionID, stepKey, caps, payload)
+	}
 	if err != nil {
 		return orchestrator.WorkerJob{}, err
 	}
