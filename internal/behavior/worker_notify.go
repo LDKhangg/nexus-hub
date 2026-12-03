@@ -226,7 +226,7 @@ func (n *WorkerNotifier) isFailedSessionClose(kind string, job WorkerJob) bool {
 	if kind == WorkerChangeInterrupted {
 		return true
 	}
-	return kind == WorkerChangeFinished && (job.State == WorkerJobFailed || job.State == WorkerJobNeedsInput) && job.InterruptedAt == nil
+	return kind == WorkerChangeFinished && (job.State == WorkerJobFailed || job.State == WorkerJobNeedsInput)
 }
 
 func (n *WorkerNotifier) notifyFailedSessionClose(ctx context.Context, kind string, job WorkerJob) {
