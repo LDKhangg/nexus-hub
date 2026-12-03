@@ -289,7 +289,7 @@ func gd2SessionPayload(t *testing.T, mode, sessionID string) json.RawMessage {
 
 func gd2ReportSessionResult(t *testing.T, e *w7Env, job behavior.WorkerJob, status string) {
 	t.Helper()
-	device, _ := e.enroll(t, workspaceA, "session-worker", behavior.CapabilitySession)
+	device, _ := e.enroll(t, workspaceA, "session-worker-"+job.ID[:8], behavior.CapabilitySession)
 	lease, ok, err := e.s.LeasePollFeatures(e.ctx, device, e.clock, []string{behavior.CapabilitySession})
 	if err != nil || !ok || lease.Job.ID != job.ID {
 		t.Fatalf("lease=%+v ok=%v err=%v", lease.Job, ok, err)
@@ -297,6 +297,19 @@ func gd2ReportSessionResult(t *testing.T, e *w7Env, job behavior.WorkerJob, stat
 	result := behavior.WorkerResult{Status: status, ReasonCode: "close_result", Summary: "done", Branch: "nexus/session-test-abcdef", TestOutcome: "not_run", ExecutorSessionID: "resume_after"}
 	if _, _, err := e.s.ReportResult(e.ctx, device, job.ID, lease.LeaseToken, "session-result", result); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func gd2InterruptSessionJob(t *testing.T, e *w7Env, job behavior.WorkerJob) {
+	t.Helper()
+	device, _ := e.enroll(t, workspaceA, "session-worker-"+job.ID[:8], behavior.CapabilitySession)
+	lease, ok, err := e.s.LeasePollFeatures(e.ctx, device, e.clock, []string{behavior.CapabilitySession})
+	if err != nil || !ok || lease.Job.ID != job.ID {
+		t.Fatalf("lease=%+v ok=%v err=%v", lease.Job, ok, err)
+	}
+	e.advance(11 * time.Minute)
+	if n, err := e.s.ExpireLeases(e.ctx); err != nil || n != 1 {
+		t.Fatalf("expired=%d err=%v", n, err)
 	}
 }
 
@@ -323,7 +336,7 @@ func TestGD2SessionFinishPreservesLastExecutionAndRouteLookup(t *testing.T) {
 	if err != nil || got.CurrentExecutionID != ids[0] {
 		t.Fatalf("after finish=%+v err=%v", got, err)
 	}
-	mustExec(t, e.ctx, e.pool, `UPDATE workflow_executions SET state='COMPLETED' WHERE id=$1`, ids[0])
+	mustExec(t, e.ctx, e.pool, `UPDATE workflow_executions SET state='COMPLETED', finished_at=now() WHERE id=$1`, ids[0])
 	if _, err := store.LockForStart(e.ctx, workspaceA, gd2SessionA, func(behavior.WorkSession) (int64, error) { return ids[1], nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +375,7 @@ func TestGD2SessionCloseResultStateTransitions(t *testing.T) {
 				t.Fatalf("created=%v err=%v", created, err)
 			}
 			if tc.status == behavior.WorkerJobInterrupted {
-				mustExec(t, e.ctx, e.pool, `UPDATE worker_jobs SET state='INTERRUPTED', interrupted_at=now() WHERE id=$1`, job.ID)
+				gd2InterruptSessionJob(t, e, job)
 			} else {
 				gd2ReportSessionResult(t, e, job, tc.status)
 			}
@@ -379,33 +392,42 @@ func TestGD2SessionCloseResultStateTransitions(t *testing.T) {
 func TestGD2SessionCloseJobConcurrentDedupeAndRetry(t *testing.T) {
 	e := newW7(t)
 	payload := gd2SessionPayload(t, "close", gd2SessionA)
-	createBatch := func() int {
+	createBatch := func() (int, behavior.WorkerJob) {
 		start := make(chan struct{})
-		results := make(chan bool, 8)
+		type result struct {
+			job     behavior.WorkerJob
+			created bool
+		}
+		results := make(chan result, 8)
 		for i := 0; i < 8; i++ {
 			go func() {
 				<-start
-				_, created, err := e.s.EnsureSessionCloseJob(e.ctx, workspaceA, 0, "session-close", []string{behavior.CapabilitySession}, payload, "", gd2SessionA)
+				job, created, err := e.s.EnsureSessionCloseJob(e.ctx, workspaceA, 0, "session-close", []string{behavior.CapabilitySession}, payload, "", gd2SessionA)
 				if err != nil {
 					t.Errorf("ensure: %v", err)
 				}
-				results <- created
+				results <- result{job: job, created: created}
 			}()
 		}
 		close(start)
 		created := 0
+		var createdJob behavior.WorkerJob
 		for i := 0; i < 8; i++ {
-			if <-results {
+			result := <-results
+			if result.created {
 				created++
+				createdJob = result.job
 			}
 		}
-		return created
+		return created, createdJob
 	}
-	if created := createBatch(); created != 1 {
+	created, first := createBatch()
+	if created != 1 {
 		t.Fatalf("first batch created=%d", created)
 	}
-	mustExec(t, e.ctx, e.pool, `UPDATE worker_jobs SET state='FAILED', finished_at=now() WHERE step_id='session-close'`)
-	if created := createBatch(); created != 1 {
+	gd2ReportSessionResult(t, e, first, behavior.WorkerStatusFailed)
+	created, _ = createBatch()
+	if created != 1 {
 		t.Fatalf("retry batch created=%d", created)
 	}
 	var count int
@@ -432,7 +454,7 @@ func TestGD2SessionSweepClosesOnlyOldFailedClosingRows(t *testing.T) {
 		if err != nil || !created {
 			t.Fatalf("session=%s created=%v err=%v", id, created, err)
 		}
-		mustExec(t, e.ctx, e.pool, `UPDATE worker_jobs SET state='FAILED', finished_at=now() WHERE id=$1`, job.ID)
+		gd2ReportSessionResult(t, e, job, behavior.WorkerStatusFailed)
 	}
 	mustExec(t, e.ctx, e.pool, `UPDATE work_sessions SET updated_at=$1 WHERE id=$2`, time.Now().Add(-25*time.Hour), gd2SessionA)
 	n, err := store.CloseExpired(e.ctx, time.Now().Add(-24*time.Hour))
