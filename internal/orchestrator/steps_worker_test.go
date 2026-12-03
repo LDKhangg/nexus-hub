@@ -35,6 +35,45 @@ func jobPayload(t *testing.T, h *shH) workerJobPayload {
 	return p
 }
 
+// TC-8, TC-9 (REQ-2): only a one-task xs/s repo.write plan sends the
+// owner's request unchanged. Every boundary keeps the planner task context.
+func TestGD2DirectWorkerPlanOptimizationBoundaries(t *testing.T) {
+	t.Run("one small repo write", func(t *testing.T) {
+		h := newSH(t)
+		h.plan("DELEGATE", shWrite("w", "planner title"))
+		h.must(StepKeyPlan)
+		if _, err := h.step("run_01"); err != nil {
+			t.Fatal(err)
+		}
+		if got := jobPayload(t, h).Instruction; got != "kiểm tra việc này" {
+			t.Fatalf("instruction=%q", got)
+		}
+	})
+
+	medium := shWrite("w", "planner title")
+	medium["complexity"] = "m"
+	for _, tc := range []struct {
+		name  string
+		tasks []map[string]any
+	}{
+		{"medium complexity", []map[string]any{medium}},
+		{"multiple tasks", []map[string]any{shWrite("w", "planner title"), shRead("r", "read next")}},
+		{"additional capability", []map[string]any{ptask("w", "planner title", []string{CapRepoWrite, CapRepoRead})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSH(t)
+			h.plan("DELEGATE", tc.tasks...)
+			h.must(StepKeyPlan)
+			if _, err := h.step("run_01"); err != nil {
+				t.Fatal(err)
+			}
+			if got := jobPayload(t, h).Instruction; !strings.Contains(got, "Việc w trong kế hoạch WF-1: planner title") {
+				t.Fatalf("instruction=%q", got)
+			}
+		})
+	}
+}
+
 // B1-W1 (REQ-14): ResolveRepo order inside the run slot: explicit repo
 // (registered spelling), remembered repo of the ClickUp task, the only
 // registered repo; an unregistered explicit repo never falls back.

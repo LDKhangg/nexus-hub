@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LDKhangg/nexus-hub/internal/domain"
+	"github.com/LDKhangg/nexus-hub/internal/orchestrator"
 	"github.com/LDKhangg/nexus-hub/internal/workflow"
 )
 
@@ -42,6 +44,7 @@ type gd2SessionStore struct {
 	mu       sync.Mutex
 	items    map[string]WorkSession
 	count    int
+	stale    int
 	start    int
 	close    int
 	closeArg bool
@@ -66,6 +69,10 @@ func (s *gd2SessionStore) ByTopic(_ context.Context, ws string, chat, thread int
 	defer s.mu.Unlock()
 	for _, item := range s.items {
 		if item.WorkspaceID == ws && item.ChatID == chat && item.ThreadID == thread {
+			if s.stale > 0 {
+				s.stale--
+				item.CurrentExecutionID = 0
+			}
 			return item, nil
 		}
 	}
@@ -136,6 +143,17 @@ func (s *gd2SessionStore) CountOpen(context.Context, string) (int, error) {
 	return n, nil
 }
 
+func (s *gd2SessionStore) SessionForExecution(_ context.Context, ws string, executionID int64) (WorkSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.items {
+		if item.WorkspaceID == ws && item.CurrentExecutionID == executionID {
+			return item, nil
+		}
+	}
+	return WorkSession{}, ErrNotFound
+}
+
 type gd2SessionTopics struct {
 	thread int64
 	err    error
@@ -166,15 +184,83 @@ type gd2SessionJobs struct {
 	calls   int
 	payload json.RawMessage
 	pinned  string
+	caps    []string
 }
 
-func (f *gd2SessionJobs) CreateSessionJob(_ context.Context, _ string, _ int64, _ string, _ []string, payload json.RawMessage, pinned string) (WorkerJob, error) {
+func (f *gd2SessionJobs) CreateSessionJob(_ context.Context, _ string, _ int64, _ string, caps []string, payload json.RawMessage, pinned string) (WorkerJob, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.payload = append(json.RawMessage(nil), payload...)
 	f.pinned = pinned
+	f.caps = append([]string(nil), caps...)
 	return WorkerJob{ID: "job"}, nil
+}
+
+type gd2SessionJobReader struct {
+	WorkerJobControl
+	job   WorkerJob
+	found bool
+}
+
+func (f *gd2SessionJobReader) JobForStep(context.Context, string, int64, string) (WorkerJob, bool, error) {
+	return f.job, f.found, nil
+}
+
+type gd2SessionRoutes struct {
+	SessionLocalTaskRoutes
+	history string
+}
+
+func (f *gd2SessionRoutes) SessionHistory(context.Context, string, string) (string, error) {
+	return f.history, nil
+}
+
+type gd2LocalJobs struct{ LocalTaskJobs }
+
+func gd2SessionWorker(model *p6aModel, session WorkSession) (*InboxWorker, *AssistantInbox, *gd2SessionStore, *gd2SessionMessenger, *gd2SessionStarter, *b2Starter, *phase6BConversations, *phase6BReader) {
+	store := newGD2SessionStore()
+	store.items[session.ID] = session
+	messenger := &gd2SessionMessenger{}
+	local := &gd2SessionStarter{repos: []string{session.Repo}}
+	plans := &b2Starter{}
+	conv := &phase6BConversations{}
+	reader := &phase6BReader{details: map[int64]workflow.ExecutionDetail{}}
+	inbox := NewAssistantInbox()
+	assistant := &Assistant{
+		Inbox: inbox, Model: p6aWork, FastModel: p6aFast, DeepModel: p6aDeep, Conversations: conv,
+		Models: func(context.Context, string) (domain.LLMProvider, error) { return model, nil },
+	}
+	w := NewInboxWorker(InboxDeps{
+		Messenger: messenger, Conversations: conv, Assistant: assistant, Workflows: reader,
+		LocalTasks: local, OrchestratedTasks: plans, WorkSessions: &WorkSessions{Store: store},
+	}, InboxSettings{})
+	w.now = func() time.Time { return time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC) }
+	return w, inbox, store, messenger, local, plans, conv, reader
+}
+
+func gd2SessionRoute(t *testing.T, w *InboxWorker, inbox *AssistantInbox, text string, updateID int64) outcome {
+	t.Helper()
+	key, err := inbox.StageAssistantText("ws", text, w.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := InboundUpdate{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77, UpdateID: updateID, Kind: UpdateText, Args: AssistantTextPrefix + key}
+	return w.workflowOrAssistant(withConversation(context.Background(), 77, UpdateText), u,
+		ChatRef{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77}, "owner", "corr")
+}
+
+func gd2Decision(intent, size, reply string) *domain.JSONResponse {
+	route := "escalate"
+	tier := "work"
+	if intent == routeAnswer || intent == routeClarify || intent == routeProgress {
+		route, tier = "answer", "none"
+	}
+	if intent == routeDeep {
+		tier = "deep"
+	}
+	raw, _ := json.Marshal(map[string]string{"route": route, "reply": reply, "tier": tier, "intent": intent, "size": size})
+	return p6aRouter(string(raw))
 }
 
 func gd2SessionFixture() (*WorkSessions, *gd2SessionStore, *gd2SessionMessenger, *gd2SessionTopics) {
@@ -211,6 +297,21 @@ func TestGD2SessionRouterSizeNormalizationAndAbuse(t *testing.T) {
 				t.Fatalf("decision=%+v", d)
 			}
 		})
+	}
+}
+
+// TC-2 (REQ-1): session router usage logs contain metadata, never owner text
+// or router reply text.
+func TestGD2SessionRouterUsageLogHasNoMessageText(t *testing.T) {
+	logs := p6aCaptureLog(t)
+	ownerSecret, replySecret := "owner-secret-9f31", "reply-secret-a47c"
+	model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeAnswer, "none", replySecret)}}}
+	session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", State: WorkSessionOpen}
+	w, inbox, _, _, _, _, _, _ := gd2SessionWorker(model, session)
+	gd2SessionRoute(t, w, inbox, ownerSecret, 91)
+	line := logs.requireTurn(t, 1, routeAnswer, p6aFast)
+	if line["input_tokens"] != float64(10) || line["output_tokens"] != float64(2) || strings.Contains(logs.String(), ownerSecret) || strings.Contains(logs.String(), replySecret) {
+		t.Fatalf("usage=%v logs=%s", line, logs.String())
 	}
 }
 
@@ -269,6 +370,111 @@ func TestGD2SessionCommandLifecycleAndLimits(t *testing.T) {
 		if got != msgTopicNoLink || len(store.items) != 0 {
 			t.Fatalf("text=%q sessions=%d", got, len(store.items))
 		}
+	})
+}
+
+// TC-11 (REQ-4): four existing open sessions still allow the fifth.
+func TestGD2SessionFifthOpenSessionIsAccepted(t *testing.T) {
+	s, store, _, topics := gd2SessionFixture()
+	store.count = 4
+	s.SessionCommand(context.Background(), InboundUpdate{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9},
+		ChatRef{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9}, "acme/api fifth")
+	if len(store.items) != 1 || topics.title != "⚙ acme/api · fifth" {
+		t.Fatalf("sessions=%d topic=%q", len(store.items), topics.title)
+	}
+}
+
+// TC-12 (REQ-4): malformed and unknown repositories create no topic or row.
+func TestGD2SessionInvalidCommandHasNoSideEffects(t *testing.T) {
+	for _, args := range []string{"", "bad", "unknown/repo work"} {
+		s, store, _, topics := gd2SessionFixture()
+		s.SessionCommand(context.Background(), InboundUpdate{WorkspaceID: "ws", ChatID: 9}, ChatRef{WorkspaceID: "ws", ChatID: 9}, args)
+		if len(store.items) != 0 || topics.title != "" {
+			t.Fatalf("args=%q sessions=%d topic=%q", args, len(store.items), topics.title)
+		}
+	}
+}
+
+// TC-5, TC-6 (REQ-2): explicit small and medium repo work goes directly to
+// the local worker. Large work, and work without a repository, uses a plan.
+func TestGD2OutsideSessionSizingMatrix(t *testing.T) {
+	for _, size := range []string{"small", "medium"} {
+		e := newB2Env("acme/api")
+		tt := e.turn(0)
+		tt.ownerText = "sửa acme/api"
+		m, text, isErr := e.startTool(tt, map[string]any{"request": "fix tests", "repo": "acme/api", "size": size})
+		if isErr || m["status"] != "started" || len(e.repos.reqs) != 1 || e.st.callCount() != 0 {
+			t.Fatalf("size=%s result=%q local=%d plans=%d", size, text, len(e.repos.reqs), e.st.callCount())
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		in   map[string]any
+		text string
+	}{
+		{"large repo", map[string]any{"request": "large change", "repo": "acme/api", "size": "large"}, "sửa acme/api"},
+		{"small task", map[string]any{"request": "small change", "task": "FC-6583", "size": "small"}, "sửa FC-6583"},
+		{"medium task", map[string]any{"request": "medium change", "task": "FC-6583", "size": "medium"}, "sửa FC-6583"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newB2Env("acme/api")
+			tt := e.turn(0)
+			tt.ownerText = tc.text
+			m, text, isErr := e.startTool(tt, tc.in)
+			if isErr || m["status"] != "started" || len(e.repos.reqs) != 0 || e.st.callCount() != 1 {
+				t.Fatalf("result=%q local=%d plans=%d", text, len(e.repos.reqs), e.st.callCount())
+			}
+		})
+	}
+}
+
+// TC-7 (REQ-2): an inferred direct target needs confirmation, and duplicate
+// approval delivery starts one local workflow only.
+func TestGD2OutsideSessionInferredDirectApprovalStartsOnce(t *testing.T) {
+	e := newB2Env("acme/api")
+	ap := gd2WireApprovals(e)
+	tt := e.turn(0)
+	tt.ownerText = "làm việc này"
+	m, _, _ := e.startTool(tt, map[string]any{"request": "fix tests", "repo": "acme/api", "size": "medium"})
+	if m["status"] != "proposed" || len(e.repos.reqs) != 0 {
+		t.Fatalf("proposal=%v local=%d", m, len(e.repos.reqs))
+	}
+	a := gd2OnlyApproval(t, ap)
+	u := e.update("", "", 0, 8101)
+	u.Kind = UpdateCallback
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.w.assistantCallback(context.Background(), u, tt.to, CallbackData{Kind: CallbackApprove}, a, "owner", "corr")
+		}()
+	}
+	wg.Wait()
+	if len(e.repos.reqs) != 1 || e.st.callCount() != 0 {
+		t.Fatalf("local=%d plans=%d", len(e.repos.reqs), e.st.callCount())
+	}
+}
+
+// TC-23 (REQ-3): cancelling a proposed start creates no work. Duplicate
+// approval delivery remains idempotent.
+func TestGD2SessionRelatedApprovalCancelAndDuplicateDelivery(t *testing.T) {
+	t.Run("cancel", func(t *testing.T) {
+		e := newB2Env("acme/api")
+		ap := gd2WireApprovals(e)
+		tt := e.turn(0)
+		tt.ownerText = "làm việc này"
+		e.startTool(tt, map[string]any{"request": "fix", "repo": "acme/api", "size": "medium"})
+		a := gd2OnlyApproval(t, ap)
+		u := e.update("", "", 0, 8201)
+		u.Kind = UpdateCallback
+		text, code, _ := e.w.assistantCallback(context.Background(), u, tt.to, CallbackData{Kind: CallbackReject}, a, "owner", "corr")
+		if text != msgAssistantCancelled || code != "" || len(e.repos.reqs) != 0 || e.st.callCount() != 0 {
+			t.Fatalf("text=%q code=%q local=%d plans=%d", text, code, len(e.repos.reqs), e.st.callCount())
+		}
+	})
+	t.Run("duplicate approval", func(t *testing.T) {
+		TestGD2OutsideSessionInferredDirectApprovalStartsOnce(t)
 	})
 }
 
@@ -378,48 +584,224 @@ func TestGD2SessionRoutingPrimitives(t *testing.T) {
 	}
 }
 
-// TC-26 (REQ-6): the store lock is the single-execution fence. A racing
-// request gets ErrSessionBusy and cannot call its start closure.
-func TestGD2SessionStartFenceAllowsOneExecution(t *testing.T) {
-	store := newGD2SessionStore()
-	store.items["s"] = WorkSession{ID: "s", WorkspaceID: "ws", State: WorkSessionOpen}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	wins, busy, closureCalls := 0, 0, 0
-	for i := 0; i < 12; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := store.LockForStart(context.Background(), "ws", "s", func(WorkSession) (int64, error) {
-				closureCalls++
-				return 91, nil
-			})
-			mu.Lock()
-			defer mu.Unlock()
-			if err == nil {
-				wins++
-			} else if errors.Is(err, ErrSessionBusy) {
-				busy++
-			}
-		}()
+// TC-17, TC-18, TC-34 (REQ-3, REQ-10): real session routing sends direct
+// answers itself, starts local work only for small/medium, and plans large or
+// deep work. Progress remains a session-local view.
+func TestGD2SessionWorkflowOrAssistantRoutingMatrix(t *testing.T) {
+	cases := []struct {
+		name, intent, size, reply, kind string
+	}{
+		{"start small", routeStartWork, "small", "", "local"},
+		{"start medium", routeStartWork, "medium", "", "local"},
+		{"start large", routeStartWork, "large", "", "plan"},
+		{"work small", routeWork, "small", "", "local"},
+		{"work medium", routeWork, "medium", "", "local"},
+		{"work large", routeWork, "large", "", "plan"},
+		{"deep small", routeDeep, "small", "", "plan"},
+		{"deep medium", routeDeep, "medium", "", "plan"},
+		{"deep large", routeDeep, "large", "", "plan"},
+		{"answer", routeAnswer, "none", "chào anh", "answer"},
+		{"clarify", routeClarify, "none", "anh nói rõ nhé", "answer"},
+		{"work none", routeWork, "none", "", "assistant"},
+		{"deep none", routeDeep, "none", "", "assistant"},
 	}
-	wg.Wait()
-	if wins != 1 || busy != 11 || closureCalls != 1 {
-		t.Fatalf("wins=%d busy=%d closure=%d", wins, busy, closureCalls)
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(tc.intent, tc.size, tc.reply)}}}
+			session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", Branch: "nexus/session-x-abcdef", State: WorkSessionOpen}
+			w, inbox, _, messages, local, plans, _, _ := gd2SessionWorker(model, session)
+			gd2SessionRoute(t, w, inbox, "owner request", int64(100+i))
+			_, got := messages.last(t)
+			switch tc.kind {
+			case "local":
+				if len(local.reqs) != 1 || local.reqs[0].SessionID != session.ID || strings.Contains(got, "Làm") || strings.Contains(got, "Huỷ") || !strings.HasPrefix(got, "▶ Đang làm (WF-") || plans.callCount() != 0 {
+					t.Fatalf("reply=%q local=%+v plans=%d", got, local.reqs, plans.callCount())
+				}
+			case "plan":
+				if plans.callCount() != 1 || len(local.reqs) != 0 || !strings.HasPrefix(got, "WF-") {
+					t.Fatalf("reply=%q local=%d plans=%d", got, len(local.reqs), plans.callCount())
+				}
+			case "answer":
+				if got != tc.reply || len(local.reqs) != 0 || plans.callCount() != 0 {
+					t.Fatalf("reply=%q local=%d plans=%d", got, len(local.reqs), plans.callCount())
+				}
+			case "assistant":
+				if len(local.reqs) != 0 || plans.callCount() != 0 {
+					t.Fatalf("local=%d plans=%d", len(local.reqs), plans.callCount())
+				}
+			}
+		})
+	}
+
+	t.Run("progress", func(t *testing.T) {
+		model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeProgress, "none", "")}}}
+		session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", Branch: "nexus/session-x-abcdef", CurrentExecutionID: 55, State: WorkSessionOpen}
+		w, inbox, _, messages, local, plans, _, reader := gd2SessionWorker(model, session)
+		reader.details[55] = phase6BDetail(55, "ws", workflow.StateCompleted)
+		gd2SessionRoute(t, w, inbox, "tiến độ", 155)
+		_, got := messages.last(t)
+		if !strings.Contains(got, "WF-55") || len(local.reqs) != 0 || plans.callCount() != 0 {
+			t.Fatalf("reply=%q local=%d plans=%d", got, len(local.reqs), plans.callCount())
+		}
+	})
+}
+
+// TC-19 (REQ-3): a running session bypasses the router and appends the exact
+// owner text to its current execution.
+func TestGD2SessionRunningExecutionAppendsWithoutRouter(t *testing.T) {
+	model := &p6aModel{}
+	session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", CurrentExecutionID: 88, State: WorkSessionOpen}
+	w, inbox, _, messages, local, plans, conv, reader := gd2SessionWorker(model, session)
+	reader.details[88] = phase6BDetail(88, "ws", workflow.StateRunning)
+	gd2SessionRoute(t, w, inbox, "thêm đúng dòng này", 201)
+	_, got := messages.last(t)
+	if got != msgSessionAdded || len(conv.instructions[88]) != 1 || conv.instructions[88][0].Text != "thêm đúng dòng này" || len(model.jsonReqs) != 0 || len(local.reqs) != 0 || plans.callCount() != 0 {
+		t.Fatalf("reply=%q instructions=%+v router=%d local=%d plans=%d", got, conv.instructions[88], len(model.jsonReqs), len(local.reqs), plans.callCount())
 	}
 }
 
-// TC-27 (REQ-6): publish completion text exposes only branch and draft PR.
-func TestGD2SessionPublishResultText(t *testing.T) {
-	result := &WorkerResult{Branch: "nexus/session-x-abcdef", PRURL: "https://github.com/acme/api/pull/7"}
-	route := LocalTaskRoute{Mode: "publish", Repo: "acme/api"}
-	job := WorkerJob{ExecutionID: 7, State: WorkerJobSucceeded, Result: result}
-	if route.Mode != "publish" || job.Result.Branch == "" || job.Result.PRURL == "" {
-		t.Fatal("invalid publish fixture")
+// TC-20, TC-26 (REQ-6): a stale idle read still loses at LockForStart. Normal
+// work appends to the winner; publish waits and never appends or starts.
+func TestGD2SessionInboxWorkerHandlesStartRace(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, want string
+		append           bool
+	}{
+		{"normal work", "fix it", msgSessionAdded, true},
+		{"publish", "push", msgSessionWait, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeWork, "small", "")}}}
+			session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", CurrentExecutionID: 777, State: WorkSessionOpen}
+			w, inbox, store, messages, local, _, conv, reader := gd2SessionWorker(model, session)
+			store.stale = 1
+			reader.details[777] = phase6BDetail(777, "ws", workflow.StateRunning)
+			gd2SessionRoute(t, w, inbox, tc.text, 301)
+			_, got := messages.last(t)
+			if got != tc.want || len(local.reqs) != 0 || (len(conv.instructions[777]) == 1) != tc.append {
+				t.Fatalf("reply=%q local=%d instructions=%+v", got, len(local.reqs), conv.instructions[777])
+			}
+		})
 	}
-	want := "Đã đẩy nexus/session-x-abcdef · PR nháp: https://github.com/acme/api/pull/7"
-	got := "Đã đẩy " + job.Result.Branch + " · PR nháp: " + job.Result.PRURL
-	if got != want {
-		t.Fatalf("got=%q", got)
+}
+
+// TC-21 (REQ-3): router context uses the latest worker summary, not the
+// execution title, and remains one line of at most 300 bytes.
+func TestGD2SessionRouterReceivesBoundedLatestJobSummary(t *testing.T) {
+	model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeAnswer, "none", "ok")}}}
+	session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", Branch: "nexus/session-x-abcdef", CurrentExecutionID: 55, State: WorkSessionOpen}
+	w, inbox, _, _, _, _, _, reader := gd2SessionWorker(model, session)
+	detail := phase6BDetail(55, "ws", workflow.StateCompleted)
+	detail.BehaviorName = "OLD EXECUTION TITLE"
+	reader.details[55] = detail
+	w.d.WorkerJobs = &gd2SessionJobReader{found: true, job: WorkerJob{UpdatedAt: time.Now(), Result: &WorkerResult{Summary: strings.Repeat("ộ", 140) + "\nraw second line"}}}
+	gd2SessionRoute(t, w, inbox, "hello", 401)
+	if len(model.jsonReqs) != 1 {
+		t.Fatalf("router calls=%d", len(model.jsonReqs))
+	}
+	messages := model.jsonReqs[0].Messages
+	if len(messages) == 0 {
+		t.Fatal("router request has no messages")
+	}
+	text := messages[len(messages)-1].Text
+	if strings.Contains(text, "OLD EXECUTION TITLE") || strings.Contains(text, "raw second line") || !strings.Contains(text, "summary=") {
+		t.Fatalf("router message=%q", text)
+	}
+	line := strings.SplitN(text, "\n", 2)[0]
+	if !strings.HasPrefix(line, "session: repo=") {
+		t.Fatalf("session line absent: %q", text)
+	}
+	if len(line) > 300 {
+		t.Fatalf("session line bytes=%d", len(line))
+	}
+}
+
+// TC-22 (REQ-7): an orchestrated worker job linked to a session carries the
+// session capability, branch, resume id, history and acceptance hint.
+func TestGD2SessionOrchestratedJobCarriesSessionPayload(t *testing.T) {
+	store := newGD2SessionStore()
+	store.items["session"] = WorkSession{ID: "session", WorkspaceID: "ws", Repo: "acme/api", Branch: "nexus/session-x-abcdef", ExecutorSessionID: "resume_OK", DeviceID: "device", CurrentExecutionID: 41, State: WorkSessionOpen}
+	jobs := &gd2SessionJobs{}
+	a := OrchestratorJobs{Jobs: &gd2LocalJobs{}, Sessions: store, SessionRoutes: &gd2SessionRoutes{history: "prior owner and worker turns"}, SessionJobs: jobs}
+	payload, err := json.Marshal(localJobPayload{Repo: "acme/api", Title: "Implement login", AcceptanceHint: "all tests pass", Instruction: "owner request"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateJob(context.Background(), "ws", 41, "run_01", []string{orchestrator.CapRepoWrite}, payload); err != nil {
+		t.Fatal(err)
+	}
+	var got localJobPayload
+	if err := json.Unmarshal(jobs.payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if jobs.pinned != "device" || len(jobs.caps) != 2 || jobs.caps[1] != CapabilitySession || got.Session == nil || got.Session.Key != "session" || got.Session.Branch != "nexus/session-x-abcdef" || got.Session.Resume != "resume_OK" || got.Session.History != "prior owner and worker turns" || !strings.Contains(got.Instruction, "Tiêu chí chấp nhận: all tests pass") {
+		t.Fatalf("pinned=%q caps=%v payload=%+v", jobs.pinned, jobs.caps, got)
+	}
+}
+
+// TC-24 (REQ-6): every accepted L6 phrase starts a session publish task when
+// idle. A running session gets the exact wait reply and no write.
+func TestGD2SessionPushPhrasesUsePublishRoute(t *testing.T) {
+	for i, text := range []string{"push", "PUSH ĐI EM", "tạo PR giúp a", "mở pr nha", "đẩy lên", "push lên", "tạo pull request đi"} {
+		model := &p6aModel{}
+		session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", State: WorkSessionOpen}
+		w, inbox, _, messages, local, _, _, _ := gd2SessionWorker(model, session)
+		gd2SessionRoute(t, w, inbox, text, int64(500+i))
+		_, got := messages.last(t)
+		if len(local.reqs) != 1 || local.reqs[0].Mode != "publish" || local.reqs[0].SessionID != "session" || !strings.HasPrefix(got, "▶ Đang làm (WF-") {
+			t.Fatalf("text=%q reply=%q reqs=%+v", text, got, local.reqs)
+		}
+	}
+	model := &p6aModel{}
+	session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", CurrentExecutionID: 66, State: WorkSessionOpen}
+	w, inbox, _, messages, local, _, conv, reader := gd2SessionWorker(model, session)
+	reader.details[66] = phase6BDetail(66, "ws", workflow.StateRunning)
+	gd2SessionRoute(t, w, inbox, "push", 599)
+	_, got := messages.last(t)
+	if got != msgSessionWait || len(local.reqs) != 0 || len(conv.instructions[66]) != 0 {
+		t.Fatalf("reply=%q local=%d instructions=%+v", got, len(local.reqs), conv.instructions[66])
+	}
+}
+
+// TC-27 (REQ-6): actual notifier publish completion uses exact safe text for
+// each terminal state and never exposes executor session ids.
+func TestGD2SessionWorkerNotifierPublishResultText(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, want string
+		result            *WorkerResult
+	}{
+		{"success", WorkerJobSucceeded, "Đã đẩy nexus/session-x-abcdef · PR nháp: https://github.com/acme/api/pull/7", &WorkerResult{Branch: "nexus/session-x-abcdef", PRURL: "https://github.com/acme/api/pull/7", ExecutorSessionID: "raw-secret"}},
+		{"failed", WorkerJobFailed, workerFailureText(&WorkerResult{ReasonCode: "tests_failed", Summary: "safe summary"}), &WorkerResult{ReasonCode: "tests_failed", Summary: "safe summary", ExecutorSessionID: "raw-secret"}},
+		{"needs input", WorkerJobNeedsInput, workerFailureText(&WorkerResult{ReasonCode: "no_changes"}), &WorkerResult{ReasonCode: "no_changes", ExecutorSessionID: "raw-secret"}},
+		{"interrupted", WorkerJobInterrupted, workerFailureText(&WorkerResult{ReasonCode: "lease_lost"}), &WorkerResult{ReasonCode: "lease_lost", ExecutorSessionID: "raw-secret"}},
+		{"cancelled", WorkerJobCancelled, "WF-7: đã huỷ.", &WorkerResult{ExecutorSessionID: "raw-secret"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			messages := &gd2SessionMessenger{}
+			n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages})
+			n.finished(context.Background(), LocalTaskRoute{Mode: "publish", WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77, Repo: "acme/api"}, WorkerJob{ExecutionID: 7, State: tc.state, Result: tc.result})
+			_, got := messages.last(t)
+			if got != tc.want || strings.Contains(got, "raw-secret") {
+				t.Fatalf("got=%q want=%q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TC-30 (REQ-8): a queued job pinned to an offline device emits the session
+// notice once for that job and records the job-specific notice key.
+func TestGD2SessionPinnedOfflineNoticeIsSentOncePerJob(t *testing.T) {
+	routes := newB3Routes()
+	messages := &gd2SessionMessenger{}
+	n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages, Routes: routes, Devices: &gd2Workers{}})
+	job := WorkerJob{ID: "job-7", WorkspaceID: p4WS, ExecutionID: 41, PinnedDeviceID: "device-offline", RequiredCapabilities: []string{CapabilitySession}}
+
+	route := routes.route(41)
+	n.queued(context.Background(), route, job)
+	route = routes.route(41)
+	n.queued(context.Background(), route, job)
+
+	if route.WaitingNotice != workerNoticeOffline+":"+job.ID || len(messages.text) != 1 || messages.text[0] != "WF-41: "+msgSessionDeviceOffline {
+		t.Fatalf("notice=%q messages=%q", route.WaitingNotice, messages.text)
 	}
 }
