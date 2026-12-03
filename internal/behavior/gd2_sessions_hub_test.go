@@ -1034,24 +1034,13 @@ func TestGD2SessionCloseFailureNoticeExactlyOnce(t *testing.T) {
 		}
 	})
 
-	t.Run("duplicate failed result", func(t *testing.T) {
-		messages := &gd2SessionMessenger{}
-		n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages})
-		job := WorkerJob{ID: "close-failed", State: WorkerJobFailed, Payload: closePayload}
-		n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
-		n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
-		if len(messages.text) != 1 || messages.text[0] != msgSessionCloseFailed {
-			t.Fatalf("messages=%q", messages.text)
-		}
-	})
-
 	t.Run("non-close interruption", func(t *testing.T) {
 		messages := &gd2SessionMessenger{}
 		routes := newB3Routes()
 		n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages, Routes: routes})
 		job := WorkerJob{ID: "run-interrupted", WorkspaceID: p4WS, ExecutionID: 41, State: WorkerJobInterrupted}
 		n.handle(context.Background(), workerNotice{kind: WorkerChangeInterrupted, job: job})
-		want := "Máy local mất kết nối nên việc bị gián đoạn. Máy cũ có thể tiếp tục trong 24 giờ, hoặc chọn Thử lại / Huỷ."
+		want := "WF-41: Máy local mất kết nối nên việc bị gián đoạn. Máy cũ có thể tiếp tục trong 24 giờ, hoặc chọn Thử lại / Huỷ."
 		if len(messages.text) != 1 || messages.text[0] != want || messages.text[0] == msgSessionCloseInterrupted || messages.text[0] == msgSessionCloseFailed {
 			t.Fatalf("messages=%q", messages.text)
 		}

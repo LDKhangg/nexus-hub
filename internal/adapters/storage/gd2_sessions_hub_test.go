@@ -313,6 +313,41 @@ func gd2InterruptSessionJob(t *testing.T, e *w7Env, job behavior.WorkerJob) {
 	}
 }
 
+// TC-F9c (REQ-5): replaying the first result for a finished close job returns
+// the stored result without announcing a second finished transition.
+func TestGD2SessionDuplicateCloseResultNotifiesFinishedOnce(t *testing.T) {
+	e := newW7(t)
+	store, err := NewWorkSessionStore(e.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd2OpenSession(t, e.ctx, store, gd2SessionA, 92)
+	if _, err := store.BeginClose(e.ctx, workspaceA, gd2SessionA); err != nil {
+		t.Fatal(err)
+	}
+	job, created, err := e.s.EnsureSessionCloseJob(e.ctx, workspaceA, 0, "session-close", []string{behavior.CapabilitySession}, gd2SessionPayload(t, "close", gd2SessionA), "", gd2SessionA)
+	if err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	observer := &phase12Observer{}
+	e.s.SetObserver(observer)
+	device, _ := e.enroll(t, workspaceA, "session-result-replay", behavior.CapabilitySession)
+	lease, ok, err := e.s.LeasePollFeatures(e.ctx, device, e.clock, []string{behavior.CapabilitySession})
+	if err != nil || !ok || lease.Job.ID != job.ID {
+		t.Fatalf("lease=%+v ok=%v err=%v", lease.Job, ok, err)
+	}
+	result := behavior.WorkerResult{Status: behavior.WorkerStatusFailed, ReasonCode: "close_result", Summary: "failed", Branch: "nexus/session-test-abcdef", TestOutcome: "not_run", ExecutorSessionID: "resume_after"}
+	if _, duplicate, err := e.s.ReportResult(e.ctx, device, job.ID, lease.LeaseToken, "close-result", result); err != nil || duplicate {
+		t.Fatalf("first duplicate=%v err=%v", duplicate, err)
+	}
+	if _, duplicate, err := e.s.ReportResult(e.ctx, device, job.ID, lease.LeaseToken, "close-result", result); err != nil || !duplicate {
+		t.Fatalf("replay duplicate=%v err=%v", duplicate, err)
+	}
+	if got := observer.finished(behavior.WorkerJobFailed)[job.ID]; got != 1 {
+		t.Fatalf("finished notices=%d", got)
+	}
+}
+
 // TC-F7 (REQ-11): finishing session work preserves the last execution. Route
 // history still resolves an older execution after a later execution replaces it.
 func TestGD2SessionFinishPreservesLastExecutionAndRouteLookup(t *testing.T) {
