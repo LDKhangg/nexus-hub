@@ -13,7 +13,7 @@ import (
 
 const (
 	msgSessionAdded = "Đã thêm vào việc đang chạy."
-	msgSessionWait  = "Việc hiện tại chưa xong; chờ xong rồi đẩy branch."
+	msgSessionWait  = "Đợi việc đang chạy xong rồi em đẩy nhé."
 )
 
 func (w *InboxWorker) openWorkSession(ctx context.Context, u InboundUpdate) (WorkSession, bool) {
@@ -75,6 +75,35 @@ func sessionRouterLine(session WorkSession, state, summary string) string {
 	return line
 }
 
+func (w *InboxWorker) sessionJobSummary(ctx context.Context, workspaceID string, executionID int64) (string, bool) {
+	if w.d.WorkerJobs == nil {
+		return "", false
+	}
+	var latest WorkerJob
+	found := false
+	read := func(stepID string) {
+		if stepID == "" {
+			return
+		}
+		job, ok, err := w.d.WorkerJobs.JobForStep(ctx, workspaceID, executionID, stepID)
+		if err == nil && ok && (!found || job.UpdatedAt.After(latest.UpdatedAt)) {
+			latest, found = job, true
+		}
+	}
+	read(StepKeyWorkerRun)
+	if w.d.OrchestratorPlans != nil {
+		if tasks, err := w.d.OrchestratorPlans.ListTasks(ctx, workspaceID, executionID); err == nil {
+			for _, task := range tasks {
+				read(task.ResultStepID)
+			}
+		}
+	}
+	if !found || latest.Result == nil {
+		return "", found
+	}
+	return latest.Result.Summary, true
+}
+
 func (w *InboxWorker) workSessionText(ctx context.Context, u InboundUpdate, to ChatRef, actor, corr, text string, session WorkSession) (outcome, bool) {
 	if w.sessionExecutionRunning(ctx, session) {
 		if isSessionPush(text) {
@@ -97,6 +126,9 @@ func (w *InboxWorker) workSessionText(ctx context.Context, u InboundUpdate, to C
 	if session.CurrentExecutionID > 0 {
 		if view, viewErr := w.loadProgressView(ctx, u.WorkspaceID, session.CurrentExecutionID); viewErr == nil {
 			state, summary = view.State, view.Title
+		}
+		if jobSummary, found := w.sessionJobSummary(ctx, u.WorkspaceID, session.CurrentExecutionID); found {
+			summary = jobSummary
 		}
 	}
 	line := sessionRouterLine(session, state, summary)
@@ -123,8 +155,15 @@ func (w *InboxWorker) workSessionText(ctx context.Context, u InboundUpdate, to C
 		}
 		return w.reply(ctx, to, "Chưa có việc nào đang chạy trong phiên.", ""), true
 	case routeStartWork:
+		if d.size == "large" {
+			return w.startSessionPlan(ctx, u, to, text, session), true
+		}
 		return w.startSessionLocalTask(ctx, u, to, text, session, "run"), true
-	case "work", "deep":
+	case routeDeep:
+		if d.size != "none" {
+			return w.startSessionPlan(ctx, u, to, text, session), true
+		}
+	case routeWork:
 		if d.size == "small" || d.size == "medium" {
 			return w.startSessionLocalTask(ctx, u, to, text, session, "run"), true
 		}
@@ -158,7 +197,10 @@ func (w *InboxWorker) startSessionLocalTask(ctx context.Context, u InboundUpdate
 		return exec.ID, startErr
 	})
 	if errors.Is(err, ErrSessionBusy) {
-		return w.reply(ctx, to, msgSessionWait, "session_busy")
+		if mode == "publish" {
+			return w.reply(ctx, to, msgSessionWait, "session_busy")
+		}
+		return w.appendBusySessionInstruction(ctx, u, to, text, conversation.ID)
 	}
 	if err != nil {
 		return w.reply(ctx, to, msgFailed, "handler_failed")
@@ -169,6 +211,22 @@ func (w *InboxWorker) startSessionLocalTask(ctx context.Context, u InboundUpdate
 		message += "\n\n" + view.Checklist(w.progressLocation(ctx, u.WorkspaceID))
 	}
 	return w.reply(ctx, to, message, "")
+}
+
+func (w *InboxWorker) appendBusySessionInstruction(ctx context.Context, u InboundUpdate, to ChatRef, text string, conversationID int64) outcome {
+	if w.d.WorkSessions == nil || w.d.WorkSessions.Store == nil || w.d.Conversations == nil {
+		return w.reply(ctx, to, msgFailed, "not_available")
+	}
+	session, err := w.d.WorkSessions.Store.ByTopic(ctx, u.WorkspaceID, u.ChatID, u.ThreadID)
+	if err != nil || session.CurrentExecutionID <= 0 {
+		return w.reply(ctx, to, msgFailed, "handler_failed")
+	}
+	_, err = w.d.Conversations.AppendInstruction(ctx, workflow.InstructionRequest{WorkspaceID: u.WorkspaceID,
+		ExecutionID: session.CurrentExecutionID, Text: text, ConversationID: conversationID, TelegramUpdateID: u.UpdateID})
+	if err != nil {
+		return w.reply(ctx, to, msgFailed, "handler_failed")
+	}
+	return w.reply(ctx, to, msgSessionAdded, "")
 }
 
 func (w *InboxWorker) startSessionPlan(ctx context.Context, u InboundUpdate, to ChatRef, text string, session WorkSession) outcome {
@@ -187,7 +245,7 @@ func (w *InboxWorker) startSessionPlan(ctx context.Context, u InboundUpdate, to 
 		return exec.ID, nil
 	})
 	if errors.Is(err, ErrSessionBusy) {
-		return w.reply(ctx, to, msgSessionWait, "session_busy")
+		return w.appendBusySessionInstruction(ctx, u, to, text, conversation.ID)
 	}
 	if err != nil {
 		return w.reply(ctx, to, msgFailed, "handler_failed")
