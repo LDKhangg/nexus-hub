@@ -48,7 +48,10 @@ const (
 	workerNoticeQueue = 512
 )
 
-const msgSessionCloseFailed = "Không dọn được worktree của phiên; gửi /done để thử lại."
+const (
+	msgSessionCloseFailed      = "Không dọn được worktree của phiên; gửi /done để thử lại."
+	msgSessionCloseInterrupted = "Dọn phiên bị gián đoạn; em sẽ làm tiếp khi máy giữ phiên online lại."
+)
 
 // Waiting notice states kept on the route so a notice is sent once.
 const (
@@ -233,7 +236,11 @@ func (n *WorkerNotifier) notifyFailedSessionClose(ctx context.Context, kind stri
 	var p localJobPayload
 	_ = json.Unmarshal(job.Payload, &p)
 	to := p.CloseNotice
-	_, err := n.d.Messenger.SendMessage(ctx, ChatRef{WorkspaceID: to.WorkspaceID, IntegrationID: to.IntegrationID, ChatID: to.ChatID, ThreadID: to.ThreadID}, OutMessage{Text: msgSessionCloseFailed})
+	text := msgSessionCloseFailed
+	if kind == WorkerChangeInterrupted {
+		text = msgSessionCloseInterrupted
+	}
+	_, err := n.d.Messenger.SendMessage(ctx, ChatRef{WorkspaceID: to.WorkspaceID, IntegrationID: to.IntegrationID, ChatID: to.ChatID, ThreadID: to.ThreadID}, OutMessage{Text: text})
 	if err != nil {
 		log.Print("worker notifier: session close failure message not sent")
 	}
