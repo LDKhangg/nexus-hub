@@ -18,9 +18,10 @@ import (
 
 type gd2SessionMessenger struct {
 	Messenger
-	mu   sync.Mutex
-	to   []ChatRef
-	text []string
+	mu     sync.Mutex
+	to     []ChatRef
+	text   []string
+	events *[]string
 }
 
 func (m *gd2SessionMessenger) SendMessage(_ context.Context, to ChatRef, out OutMessage) (int64, error) {
@@ -28,6 +29,9 @@ func (m *gd2SessionMessenger) SendMessage(_ context.Context, to ChatRef, out Out
 	defer m.mu.Unlock()
 	m.to = append(m.to, to)
 	m.text = append(m.text, out.Text)
+	if m.events != nil {
+		*m.events = append(*m.events, "reply")
+	}
 	return int64(len(m.text)), nil
 }
 
@@ -49,9 +53,13 @@ type gd2SessionStore struct {
 	start    int
 	close    int
 	closeArg bool
+	events   *[]string
+	terminal map[int64]bool
 }
 
-func newGD2SessionStore() *gd2SessionStore { return &gd2SessionStore{items: map[string]WorkSession{}} }
+func newGD2SessionStore() *gd2SessionStore {
+	return &gd2SessionStore{items: map[string]WorkSession{}, terminal: map[int64]bool{}}
+}
 
 func (s *gd2SessionStore) Open(_ context.Context, in WorkSession) (WorkSession, error) {
 	s.mu.Lock()
@@ -87,7 +95,7 @@ func (s *gd2SessionStore) LockForStart(_ context.Context, ws, id string, start f
 	if !ok || item.WorkspaceID != ws {
 		return 0, ErrNotFound
 	}
-	if item.State != WorkSessionOpen || item.CurrentExecutionID > 0 {
+	if item.State != WorkSessionOpen || (item.CurrentExecutionID > 0 && !s.terminal[item.CurrentExecutionID]) {
 		return 0, ErrSessionBusy
 	}
 	exec, err := start(item)
@@ -98,6 +106,25 @@ func (s *gd2SessionStore) LockForStart(_ context.Context, ws, id string, start f
 	s.items[id] = item
 	s.start++
 	return exec, nil
+}
+
+func (s *gd2SessionStore) BeginClose(_ context.Context, ws, id string) (WorkSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[id]
+	if !ok || item.WorkspaceID != ws {
+		return WorkSession{}, ErrNotFound
+	}
+	if item.State == WorkSessionOpen {
+		item.State = WorkSessionClosing
+		s.items[id] = item
+	}
+	s.close++
+	s.closeArg = true
+	if s.events != nil {
+		*s.events = append(*s.events, "begin-close")
+	}
+	return item, nil
 }
 
 func (s *gd2SessionStore) SetResult(_ context.Context, ws, id, resume, device string) error {
@@ -181,11 +208,16 @@ func (f *gd2SessionStarter) RegisteredRepos(context.Context, string) ([]string, 
 }
 
 type gd2SessionJobs struct {
-	mu      sync.Mutex
-	calls   int
-	payload json.RawMessage
-	pinned  string
-	caps    []string
+	mu         sync.Mutex
+	calls      int
+	payload    json.RawMessage
+	pinned     string
+	caps       []string
+	payloads   []json.RawMessage
+	pins       []string
+	allCaps    [][]string
+	unfinished bool
+	events     *[]string
 }
 
 func (f *gd2SessionJobs) CreateSessionJob(_ context.Context, _ string, _ int64, _ string, caps []string, payload json.RawMessage, pinned string) (WorkerJob, error) {
@@ -195,7 +227,31 @@ func (f *gd2SessionJobs) CreateSessionJob(_ context.Context, _ string, _ int64, 
 	f.payload = append(json.RawMessage(nil), payload...)
 	f.pinned = pinned
 	f.caps = append([]string(nil), caps...)
+	f.payloads = append(f.payloads, append(json.RawMessage(nil), payload...))
+	f.pins = append(f.pins, pinned)
+	f.allCaps = append(f.allCaps, append([]string(nil), caps...))
 	return WorkerJob{ID: "job"}, nil
+}
+
+func (f *gd2SessionJobs) EnsureSessionCloseJob(ctx context.Context, ws string, executionID int64, step string, caps []string, payload json.RawMessage, pinned, _ string) (WorkerJob, bool, error) {
+	f.mu.Lock()
+	if f.events != nil {
+		*f.events = append(*f.events, "queue-close")
+	}
+	if f.unfinished {
+		f.mu.Unlock()
+		return WorkerJob{}, false, nil
+	}
+	f.unfinished = true
+	f.mu.Unlock()
+	job, err := f.CreateSessionJob(ctx, ws, executionID, step, caps, payload, pinned)
+	return job, err == nil, err
+}
+
+func (f *gd2SessionJobs) finish() {
+	f.mu.Lock()
+	f.unfinished = false
+	f.mu.Unlock()
 }
 
 type gd2SessionJobReader struct {
@@ -211,13 +267,48 @@ func (f *gd2SessionJobReader) JobForStep(context.Context, string, int64, string)
 type gd2SessionRoutes struct {
 	SessionLocalTaskRoutes
 	history string
+	routes  map[int64]LocalTaskRoute
+	writes  int
 }
 
 func (f *gd2SessionRoutes) SessionHistory(context.Context, string, string) (string, error) {
 	return f.history, nil
 }
 
-type gd2LocalJobs struct{ LocalTaskJobs }
+func (f *gd2SessionRoutes) SessionContext(context.Context, string, string) (WorkSession, error) {
+	return WorkSession{}, nil
+}
+
+func (f *gd2SessionRoutes) EnsureOrchestratedRoute(_ context.Context, route LocalTaskRoute) error {
+	if f.routes == nil {
+		f.routes = map[int64]LocalTaskRoute{}
+	}
+	f.routes[route.ExecutionID] = route
+	f.writes++
+	return nil
+}
+
+func (f *gd2SessionRoutes) GetRoute(_ context.Context, _ string, executionID int64) (LocalTaskRoute, error) {
+	route, ok := f.routes[executionID]
+	if !ok {
+		return LocalTaskRoute{}, ErrNotFound
+	}
+	return route, nil
+}
+
+type gd2LocalJobs struct {
+	LocalTaskJobs
+	calls int
+}
+
+func (f *gd2LocalJobs) CreateJob(context.Context, string, int64, string, []string, json.RawMessage) (WorkerJob, error) {
+	f.calls++
+	return WorkerJob{ID: "normal-job"}, nil
+}
+
+func (f *gd2LocalJobs) JobForStep(context.Context, string, int64, string) (WorkerJob, bool, error) {
+	return WorkerJob{}, false, nil
+}
 
 func gd2SessionWorker(model *p6aModel, session WorkSession) (*InboxWorker, *AssistantInbox, *gd2SessionStore, *gd2SessionMessenger, *gd2SessionStarter, *b2Starter, *phase6BConversations, *phase6BReader) {
 	store := newGD2SessionStore()
@@ -531,17 +622,48 @@ func TestGD2SessionDoneAndClosedTopicFence(t *testing.T) {
 	if jobs.calls != 1 {
 		t.Fatalf("duplicate queued %d close jobs", jobs.calls)
 	}
+	jobs.finish()
+	s.DoneCommand(ctx, u, to)
+	if jobs.calls != 2 {
+		t.Fatalf("terminal close was not retried: jobs=%d", jobs.calls)
+	}
 	store.items[session.ID] = WorkSession{ID: session.ID, WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Branch: session.Branch, State: WorkSessionClosed}
 	if out := s.ClosedTopic(ctx, u, to); out == nil || out.code != "session_closed" {
 		t.Fatalf("closed fence=%+v", out)
 	}
 	s.DoneCommand(ctx, u, to)
-	if jobs.calls != 1 {
+	if jobs.calls != 2 {
 		t.Fatalf("closed topic queued job")
 	}
 	u.ThreadID = 0
 	if out := s.ClosedTopic(ctx, u, to); out != nil {
 		t.Fatal("general chat was fenced")
+	}
+}
+
+type gd2OrderedEngine struct {
+	workflow.Engine
+	events *[]string
+}
+
+func (e *gd2OrderedEngine) Cancel(_ context.Context, c workflow.Command) (workflow.Execution, error) {
+	*e.events = append(*e.events, "cancel")
+	return workflow.Execution{ID: c.ExecutionID}, nil
+}
+
+// TC-F5 (REQ-5): /done closes the start gate before cancellation, queues the
+// close job after cancellation, and replies only after the queue operation.
+func TestGD2SessionDoneOrdersCloseCancelQueueReply(t *testing.T) {
+	events := []string{}
+	s, store, messages, _ := gd2SessionFixture()
+	jobs := s.Jobs.(*gd2SessionJobs)
+	store.events, jobs.events, messages.events = &events, &events, &events
+	s.Workflows = &gd2OrderedEngine{events: &events}
+	store.items["session"] = WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", Branch: "nexus/session-x", CurrentExecutionID: 55, State: WorkSessionOpen}
+	s.DoneCommand(context.Background(), InboundUpdate{WorkspaceID: "ws", ChatID: 9, ThreadID: 77, UpdateID: 7}, ChatRef{WorkspaceID: "ws", ChatID: 9, ThreadID: 77})
+	want := []string{"begin-close", "cancel", "queue-close", "reply"}
+	if fmt.Sprint(events) != fmt.Sprint(want) {
+		t.Fatalf("events=%v want=%v", events, want)
 	}
 }
 
@@ -775,6 +897,141 @@ func TestGD2SessionOrchestratedJobCarriesSessionPayload(t *testing.T) {
 	}
 	if jobs.pinned != "device" || len(jobs.caps) != 2 || jobs.caps[1] != CapabilitySession || got.Session == nil || got.Session.Key != "session" || got.Session.Branch != "nexus/session-x-abcdef" || got.Session.Resume != "resume_OK" || got.Session.History != "prior owner and worker turns" || !strings.Contains(got.Instruction, "Tiêu chí chấp nhận: all tests pass") {
 		t.Fatalf("pinned=%q caps=%v payload=%+v", jobs.pinned, jobs.caps, got)
+	}
+}
+
+// TC-F1 (REQ-7, REQ-10): every job in a session plan uses the session job
+// path, including later dependent steps. Normal jobs are never a fallback.
+func TestGD2SessionPlanAllJobsKeepSessionCapabilityAndPin(t *testing.T) {
+	store := newGD2SessionStore()
+	store.items["session"] = WorkSession{ID: "session", WorkspaceID: "ws", Repo: "acme/api", Branch: "nexus/session-x", ExecutorSessionID: "resume_1", DeviceID: "device", CurrentExecutionID: 41, State: WorkSessionOpen}
+	sessionJobs, normalJobs := &gd2SessionJobs{}, &gd2LocalJobs{}
+	a := OrchestratorJobs{Jobs: normalJobs, Sessions: store, SessionRoutes: &gd2SessionRoutes{history: "prior"}, SessionJobs: sessionJobs}
+	for _, step := range []string{"run_01", "run_02"} {
+		payload, _ := json.Marshal(localJobPayload{Repo: "acme/api", Title: step, Instruction: "do " + step})
+		if _, err := a.CreateJob(context.Background(), "ws", 41, step, []string{orchestrator.CapRepoWrite}, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if normalJobs.calls != 0 || sessionJobs.calls != 2 {
+		t.Fatalf("normal=%d session=%d", normalJobs.calls, sessionJobs.calls)
+	}
+	for i := range sessionJobs.payloads {
+		var got localJobPayload
+		if err := json.Unmarshal(sessionJobs.payloads[i], &got); err != nil {
+			t.Fatal(err)
+		}
+		if sessionJobs.pins[i] != "device" || !slicesContains(sessionJobs.allCaps[i], CapabilitySession) || got.Mode != "run" || got.Session == nil || got.Session.Key != "session" {
+			t.Fatalf("job %d pin=%q caps=%v payload=%+v", i, sessionJobs.pins[i], sessionJobs.allCaps[i], got)
+		}
+	}
+}
+
+func slicesContains(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TC-F2 (REQ-6, REQ-7): a route linked to a session fails closed when the
+// session is closing, closed, or no longer found. It never creates a normal job.
+func TestGD2SessionPlanJobFailsClosedWithoutNormalFallback(t *testing.T) {
+	for _, state := range []string{WorkSessionClosing, WorkSessionClosed, "missing"} {
+		t.Run(state, func(t *testing.T) {
+			store := newGD2SessionStore()
+			routes := &gd2SessionRoutes{routes: map[int64]LocalTaskRoute{41: {WorkspaceID: "ws", ExecutionID: 41, SessionID: "session"}}}
+			if state != "missing" {
+				store.items["session"] = WorkSession{ID: "session", WorkspaceID: "ws", CurrentExecutionID: 41, State: state}
+			}
+			normalJobs, sessionJobs := &gd2LocalJobs{}, &gd2SessionJobs{}
+			a := OrchestratorJobs{Jobs: normalJobs, Routes: routes, Sessions: store, SessionRoutes: routes, SessionJobs: sessionJobs}
+			payload, _ := json.Marshal(localJobPayload{Repo: "acme/api", Title: "step"})
+			if _, err := a.CreateJob(context.Background(), "ws", 41, "run_01", nil, payload); !errors.Is(err, ErrSessionBusy) {
+				t.Fatalf("CreateJob err=%v", err)
+			}
+			route := orchestrator.Route{WorkspaceID: "ws", ExecutionID: 41, IntegrationID: "tg", ChatID: 9, ThreadID: 77}
+			if err := a.PrepareJob(context.Background(), route, "run_01", "acme/api", 1); !errors.Is(err, ErrSessionBusy) {
+				t.Fatalf("PrepareJob err=%v", err)
+			}
+			if normalJobs.calls != 0 || sessionJobs.calls != 0 || routes.writes != 0 {
+				t.Fatalf("normal=%d session=%d route writes=%d", normalJobs.calls, sessionJobs.calls, routes.writes)
+			}
+		})
+	}
+}
+
+// TC-F3 (REQ-6, REQ-11): terminal work remains the session's last execution
+// for router progress intent and explicit /progress and /status commands.
+func TestGD2SessionTerminalExecutionRemainsVisibleToProgressAndStatus(t *testing.T) {
+	model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeProgress, "none", "")}}}
+	session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", CurrentExecutionID: 55, State: WorkSessionOpen}
+	w, inbox, _, messages, _, _, _, reader := gd2SessionWorker(model, session)
+	reader.details[55] = phase6BDetail(55, "ws", workflow.StateCompleted)
+	gd2SessionRoute(t, w, inbox, "tiến độ sao rồi", 600)
+	if _, got := messages.last(t); !strings.Contains(got, "WF-55") {
+		t.Fatalf("router progress=%q", got)
+	}
+	for _, command := range []string{"/progress", "/status"} {
+		u := InboundUpdate{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77, Kind: UpdateCommand, Command: command}
+		w.workflowControlCommand(context.Background(), u, ChatRef{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77}, "owner", "corr")
+		_, got := messages.last(t)
+		if !strings.Contains(got, "WF-55") || strings.Contains(got, "Không có việc nào") {
+			t.Fatalf("%s=%q", command, got)
+		}
+	}
+}
+
+// TC-F4 (REQ-6, REQ-8, REQ-11): terminal last work permits a new publish,
+// while active work keeps the session busy.
+func TestGD2SessionTerminalAllowsPublishButActiveRefuses(t *testing.T) {
+	terminal := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", CurrentExecutionID: 55, State: WorkSessionOpen}
+	w, inbox, store, _, local, _, _, reader := gd2SessionWorker(&p6aModel{}, terminal)
+	store.terminal[55] = true
+	reader.details[55] = phase6BDetail(55, "ws", workflow.StateCompleted)
+	gd2SessionRoute(t, w, inbox, "push", 601)
+	if len(local.reqs) != 1 || local.reqs[0].Mode != "publish" || store.items["session"].CurrentExecutionID == 55 {
+		t.Fatalf("terminal publish requests=%+v session=%+v", local.reqs, store.items["session"])
+	}
+
+	active := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", CurrentExecutionID: 66, State: WorkSessionOpen}
+	w2, inbox2, _, messages2, local2, _, _, reader2 := gd2SessionWorker(&p6aModel{}, active)
+	reader2.details[66] = phase6BDetail(66, "ws", workflow.StateRunning)
+	gd2SessionRoute(t, w2, inbox2, "push", 602)
+	if _, got := messages2.last(t); got != msgSessionWait || len(local2.reqs) != 0 {
+		t.Fatalf("active reply=%q requests=%+v", got, local2.reqs)
+	}
+}
+
+// TC-F9 (REQ-5): failed and interrupted close jobs send one fixed notice.
+// The finished event after an interruption does not send a second notice.
+func TestGD2SessionCloseFailureNoticeExactlyOnce(t *testing.T) {
+	payload, _ := json.Marshal(localJobPayload{Mode: "close", Session: &SessionPayload{Key: "session"}, CloseNotice: &SessionCloseNotice{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77}})
+	for _, tc := range []struct {
+		name string
+		run  func(*WorkerNotifier, WorkerJob)
+	}{
+		{"failed", func(n *WorkerNotifier, job WorkerJob) {
+			n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
+		}},
+		{"interrupted", func(n *WorkerNotifier, job WorkerJob) {
+			n.handle(context.Background(), workerNotice{kind: WorkerChangeInterrupted, job: job})
+			now := time.Now()
+			job.InterruptedAt = &now
+			n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			messages := &gd2SessionMessenger{}
+			n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages})
+			job := WorkerJob{ID: "close", State: WorkerJobFailed, Payload: payload}
+			tc.run(n, job)
+			if len(messages.text) != 1 || messages.text[0] != msgSessionCloseFailed {
+				t.Fatalf("messages=%q", messages.text)
+			}
+		})
 	}
 }
 

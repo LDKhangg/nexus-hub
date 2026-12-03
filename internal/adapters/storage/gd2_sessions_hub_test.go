@@ -228,3 +228,220 @@ func TestGD2SessionCloseCompletionAndExpiry(t *testing.T) {
 		t.Fatalf("expired close=%+v err=%v", b, err)
 	}
 }
+
+// TC-F6 (REQ-5, REQ-11): BeginClose and LockForStart serialize on the same
+// row. Once closing wins, no later start callback can install new work.
+func TestGD2SessionBeginCloseRacesLockForStart(t *testing.T) {
+	e := newW7(t)
+	store, err := NewWorkSessionStore(e.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd2OpenSession(t, e.ctx, store, gd2SessionA, 86)
+	executionID := gd2SeedExecutions(t, e, 1)[0]
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var callback bool
+	var startErr, closeErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, startErr = store.LockForStart(e.ctx, workspaceA, gd2SessionA, func(behavior.WorkSession) (int64, error) {
+			callback = true
+			return executionID, nil
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, closeErr = store.BeginClose(e.ctx, workspaceA, gd2SessionA)
+	}()
+	close(start)
+	wg.Wait()
+	if closeErr != nil || (startErr != nil && !errors.Is(startErr, behavior.ErrSessionBusy)) {
+		t.Fatalf("start err=%v close err=%v", startErr, closeErr)
+	}
+	got, err := store.ByTopic(e.ctx, workspaceA, 71, 86)
+	if err != nil || got.State != behavior.WorkSessionClosing || (callback != (startErr == nil)) {
+		t.Fatalf("session=%+v callback=%v start err=%v lookup err=%v", got, callback, startErr, err)
+	}
+	called := false
+	if _, err := store.LockForStart(e.ctx, workspaceA, gd2SessionA, func(behavior.WorkSession) (int64, error) {
+		called = true
+		return executionID, nil
+	}); !errors.Is(err, behavior.ErrSessionBusy) || called {
+		t.Fatalf("post-close start err=%v callback=%v", err, called)
+	}
+}
+
+func gd2SessionPayload(t *testing.T, mode, sessionID string) json.RawMessage {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"repo": "acme/api", "mode": mode,
+		"session": behavior.SessionPayload{Key: sessionID, Branch: "nexus/session-test-abcdef"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+func gd2ReportSessionResult(t *testing.T, e *w7Env, job behavior.WorkerJob, status string) {
+	t.Helper()
+	device, _ := e.enroll(t, workspaceA, "session-worker", behavior.CapabilitySession)
+	lease, ok, err := e.s.LeasePollFeatures(e.ctx, device, e.clock, []string{behavior.CapabilitySession})
+	if err != nil || !ok || lease.Job.ID != job.ID {
+		t.Fatalf("lease=%+v ok=%v err=%v", lease.Job, ok, err)
+	}
+	result := behavior.WorkerResult{Status: status, ReasonCode: "close_result", Summary: "done", Branch: "nexus/session-test-abcdef", TestOutcome: "not_run", ExecutorSessionID: "resume_after"}
+	if _, _, err := e.s.ReportResult(e.ctx, device, job.ID, lease.LeaseToken, "session-result", result); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TC-F7 (REQ-11): finishing session work preserves the last execution. Route
+// history still resolves an older execution after a later execution replaces it.
+func TestGD2SessionFinishPreservesLastExecutionAndRouteLookup(t *testing.T) {
+	e := newW7(t)
+	store, err := NewWorkSessionStore(e.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd2OpenSession(t, e.ctx, store, gd2SessionA, 87)
+	ids := gd2SeedExecutions(t, e, 2)
+	if _, err := store.LockForStart(e.ctx, workspaceA, gd2SessionA, func(behavior.WorkSession) (int64, error) { return ids[0], nil }); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, e.ctx, e.pool, `INSERT INTO worker_task_routes(workspace_id,execution_id,integration_id,chat_id,thread_id,repo,session_id,mode) VALUES($1,$2,$3,71,87,'acme/api',$4,'run')`, workspaceA, ids[0], integrationA, gd2SessionA)
+	job, err := e.s.CreateSessionJob(e.ctx, workspaceA, ids[0], "run_01", []string{behavior.CapabilitySession}, gd2SessionPayload(t, "run", gd2SessionA), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd2ReportSessionResult(t, e, job, behavior.WorkerStatusSucceeded)
+	got, err := store.ByTopic(e.ctx, workspaceA, 71, 87)
+	if err != nil || got.CurrentExecutionID != ids[0] {
+		t.Fatalf("after finish=%+v err=%v", got, err)
+	}
+	mustExec(t, e.ctx, e.pool, `UPDATE workflow_executions SET state='COMPLETED' WHERE id=$1`, ids[0])
+	if _, err := store.LockForStart(e.ctx, workspaceA, gd2SessionA, func(behavior.WorkSession) (int64, error) { return ids[1], nil }); err != nil {
+		t.Fatal(err)
+	}
+	old, err := store.SessionForExecution(e.ctx, workspaceA, ids[0])
+	if err != nil || old.ID != gd2SessionA {
+		t.Fatalf("old route session=%+v err=%v", old, err)
+	}
+}
+
+// TC-F8 (REQ-5, REQ-11): only a successful close result closes a session.
+// Failed and interrupted results retain closing state, branch, and execution.
+func TestGD2SessionCloseResultStateTransitions(t *testing.T) {
+	for _, tc := range []struct {
+		status, want string
+	}{
+		{behavior.WorkerStatusSucceeded, behavior.WorkSessionClosed},
+		{behavior.WorkerStatusFailed, behavior.WorkSessionClosing},
+		{behavior.WorkerJobInterrupted, behavior.WorkSessionClosing},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			e := newW7(t)
+			store, err := NewWorkSessionStore(e.pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gd2OpenSession(t, e.ctx, store, gd2SessionA, 88)
+			executionID := gd2SeedExecutions(t, e, 1)[0]
+			if _, err := store.LockForStart(e.ctx, workspaceA, gd2SessionA, func(behavior.WorkSession) (int64, error) { return executionID, nil }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.BeginClose(e.ctx, workspaceA, gd2SessionA); err != nil {
+				t.Fatal(err)
+			}
+			job, created, err := e.s.EnsureSessionCloseJob(e.ctx, workspaceA, 0, "session-close", []string{behavior.CapabilitySession}, gd2SessionPayload(t, "close", gd2SessionA), "", gd2SessionA)
+			if err != nil || !created {
+				t.Fatalf("created=%v err=%v", created, err)
+			}
+			if tc.status == behavior.WorkerJobInterrupted {
+				mustExec(t, e.ctx, e.pool, `UPDATE worker_jobs SET state='INTERRUPTED', interrupted_at=now() WHERE id=$1`, job.ID)
+			} else {
+				gd2ReportSessionResult(t, e, job, tc.status)
+			}
+			got, err := store.ByTopic(e.ctx, workspaceA, 71, 88)
+			if err != nil || got.State != tc.want || got.Branch != "nexus/session-test-abcdef" || got.CurrentExecutionID != executionID {
+				t.Fatalf("session=%+v err=%v", got, err)
+			}
+		})
+	}
+}
+
+// TC-F10 (REQ-5): concurrent close requests create one unfinished job. Once
+// that job is terminal, concurrent retries create exactly one replacement.
+func TestGD2SessionCloseJobConcurrentDedupeAndRetry(t *testing.T) {
+	e := newW7(t)
+	payload := gd2SessionPayload(t, "close", gd2SessionA)
+	createBatch := func() int {
+		start := make(chan struct{})
+		results := make(chan bool, 8)
+		for i := 0; i < 8; i++ {
+			go func() {
+				<-start
+				_, created, err := e.s.EnsureSessionCloseJob(e.ctx, workspaceA, 0, "session-close", []string{behavior.CapabilitySession}, payload, "", gd2SessionA)
+				if err != nil {
+					t.Errorf("ensure: %v", err)
+				}
+				results <- created
+			}()
+		}
+		close(start)
+		created := 0
+		for i := 0; i < 8; i++ {
+			if <-results {
+				created++
+			}
+		}
+		return created
+	}
+	if created := createBatch(); created != 1 {
+		t.Fatalf("first batch created=%d", created)
+	}
+	mustExec(t, e.ctx, e.pool, `UPDATE worker_jobs SET state='FAILED', finished_at=now() WHERE step_id='session-close'`)
+	if created := createBatch(); created != 1 {
+		t.Fatalf("retry batch created=%d", created)
+	}
+	var count int
+	if err := e.pool.QueryRow(e.ctx, `SELECT count(*) FROM worker_jobs WHERE step_id='session-close'`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("jobs=%d err=%v", count, err)
+	}
+}
+
+// TC-F11 (REQ-5): the 24-hour sweep closes an old failed-closing session,
+// but leaves a recent failed-closing session available for retry.
+func TestGD2SessionSweepClosesOnlyOldFailedClosingRows(t *testing.T) {
+	e := newW7(t)
+	store, err := NewWorkSessionStore(e.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd2OpenSession(t, e.ctx, store, gd2SessionA, 89)
+	gd2OpenSession(t, e.ctx, store, gd2SessionB, 90)
+	for _, id := range []string{gd2SessionA, gd2SessionB} {
+		if _, err := store.BeginClose(e.ctx, workspaceA, id); err != nil {
+			t.Fatal(err)
+		}
+		job, created, err := e.s.EnsureSessionCloseJob(e.ctx, workspaceA, 0, "session-close", []string{behavior.CapabilitySession}, gd2SessionPayload(t, "close", id), "", id)
+		if err != nil || !created {
+			t.Fatalf("session=%s created=%v err=%v", id, created, err)
+		}
+		mustExec(t, e.ctx, e.pool, `UPDATE worker_jobs SET state='FAILED', finished_at=now() WHERE id=$1`, job.ID)
+	}
+	mustExec(t, e.ctx, e.pool, `UPDATE work_sessions SET updated_at=$1 WHERE id=$2`, time.Now().Add(-25*time.Hour), gd2SessionA)
+	n, err := store.CloseExpired(e.ctx, time.Now().Add(-24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("closed=%d err=%v", n, err)
+	}
+	old, _ := store.ByTopic(e.ctx, workspaceA, 71, 89)
+	recent, _ := store.ByTopic(e.ctx, workspaceA, 71, 90)
+	if old.State != behavior.WorkSessionClosed || recent.State != behavior.WorkSessionClosing {
+		t.Fatalf("old=%s recent=%s", old.State, recent.State)
+	}
+}
