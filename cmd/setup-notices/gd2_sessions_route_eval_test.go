@@ -12,7 +12,7 @@ import (
 // rejects malformed or unsupported size labels before any provider call.
 func TestGD2SessionRouteEvalExpectedSize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cases.txt")
-	input := "work:small|fix typo\nstart_work:medium|general|build feature\ndeep:large|design system\nanswer|hello\n"
+	input := "work:SMALL|fix typo\nstart_work:medium|general|build feature\ndeep:large|design system\nanswer|hello\n"
 	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,6 @@ func TestGD2SessionRouteEvalExpectedSize(t *testing.T) {
 	}
 	for _, line := range []string{
 		"work:none|x\n",
-		"work:Medium|x\n",
 		"work:huge|x\n",
 		"answer:small:large|x\n",
 	} {

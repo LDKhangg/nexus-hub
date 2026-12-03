@@ -334,7 +334,7 @@ func TestPhase6aRouter_RouteIsAuthoritative(t *testing.T) {
 	if err := json.Unmarshal([]byte(assistantRouterSchema), &schema); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(schema.Required, ",") != "route,reply,tier,intent" || strings.Join(schema.Properties.Tier.Enum, ",") != "none,work,deep" {
+	if strings.Join(schema.Required, ",") != "route,reply,tier,intent,size" || strings.Join(schema.Properties.Tier.Enum, ",") != "none,work,deep" {
 		t.Fatalf("schema required=%v tier=%v", schema.Required, schema.Properties.Tier.Enum)
 	}
 	for _, tier := range []string{"none", "work", "deep"} {
@@ -657,7 +657,7 @@ func TestPhase6aUsageLogHasNoText(t *testing.T) {
 		// Hotfix: fixed router failure code.
 		"router_error": true,
 		// GD2 P2b L4/L6: counters only.
-		"images": true, "fetches": true}
+		"images": true, "fetches": true, "size": true}
 	for i, line := range turns {
 		for k := range allowed {
 			if _, ok := line[k]; !ok {

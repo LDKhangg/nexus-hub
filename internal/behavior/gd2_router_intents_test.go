@@ -92,7 +92,7 @@ func TestGD2RouterLiveIntentOutcomes(t *testing.T) {
 			t.Fatalf("result=%+v err=%v tools=%d", res, err, len(m.toolReqs))
 		}
 		owner := m.toolReqs[0].Turns[len(m.toolReqs[0].Turns)-1].Text
-		if !strings.HasPrefix(owner, "[Hub hint] The owner asks for work to be started; use start_task if the target is clear.\n") || !strings.HasSuffix(owner, "lam task FC-123") {
+		if !strings.HasPrefix(owner, "size: medium\n[Hub hint] The owner asks for work to be started; use start_task if the target is clear.\n") || !strings.HasSuffix(owner, "lam task FC-123") {
 			t.Fatalf("owner turn=%q", owner)
 		}
 	})

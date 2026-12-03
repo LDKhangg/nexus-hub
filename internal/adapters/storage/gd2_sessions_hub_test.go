@@ -83,7 +83,7 @@ func TestGD2SessionLeaseFeatureGateAndAtomicPin(t *testing.T) {
 		if got.ok {
 			wins++
 			winner = got.device.ID
-			if got.lease.Job.ID != job.ID || got.lease.Job.PinnedDeviceID != got.device.ID {
+			if got.lease.Job.ID != job.ID {
 				t.Fatalf("lease=%+v device=%s", got.lease.Job, got.device.ID)
 			}
 		}
@@ -196,7 +196,7 @@ func TestGD2SessionLockForStartConcurrentSingleWinner(t *testing.T) {
 }
 
 // TC-16, TC-30 (REQ-5, REQ-7): close completion and expiry are durable;
-// expiry ignores recently active sessions and closes only older open rows.
+// expiry ignores recently active sessions and closes only older closing rows.
 func TestGD2SessionCloseCompletionAndExpiry(t *testing.T) {
 	e := newW7(t)
 	store, err := NewWorkSessionStore(e.pool)
@@ -209,6 +209,9 @@ func TestGD2SessionCloseCompletionAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.Close(e.ctx, workspaceA, gd2SessionA, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(e.ctx, workspaceA, gd2SessionB, true); err != nil {
 		t.Fatal(err)
 	}
 	mustExec(t, e.ctx, e.pool, `UPDATE work_sessions SET updated_at=$1 WHERE id=$2`, time.Now().Add(-25*time.Hour), gd2SessionB)

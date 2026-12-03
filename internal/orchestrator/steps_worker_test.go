@@ -129,7 +129,11 @@ func TestWorkerPath_RepoResolutionOrder(t *testing.T) {
 // (naming WF-n and the registered repos), creates no job, and the owner's
 // answer resumes it.
 func TestWorkerPath_ClarificationOnNoRepo(t *testing.T) {
-	h := startWorker(t)
+	h := newSH(t)
+	task := shWrite("w", "Sửa validate")
+	task["complexity"] = "m"
+	h.plan("DELEGATE", task)
+	h.must(StepKeyPlan)
 	h.repos.registered = []string{"org/alpha", "org/beta"}
 	res, err := h.step("run_01")
 	if err != nil || res.WaitState != workflow.StateWaitingForUser {

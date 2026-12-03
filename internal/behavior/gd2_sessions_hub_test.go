@@ -305,12 +305,21 @@ func TestGD2SessionRouterSizeNormalizationAndAbuse(t *testing.T) {
 func TestGD2SessionRouterUsageLogHasNoMessageText(t *testing.T) {
 	logs := p6aCaptureLog(t)
 	ownerSecret, replySecret := "owner-secret-9f31", "reply-secret-a47c"
-	model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeAnswer, "none", replySecret)}}}
+	model := &p6aModel{
+		json:  []p6aJSONStep{{resp: gd2Decision(routeWork, "none", "")}},
+		tools: []*domain.ToolResponse{{Text: replySecret, Stop: domain.StopEndTurn, Usage: p6aToolUsage}},
+	}
 	session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", State: WorkSessionOpen}
 	w, inbox, _, _, _, _, _, _ := gd2SessionWorker(model, session)
 	gd2SessionRoute(t, w, inbox, ownerSecret, 91)
-	line := logs.requireTurn(t, 1, routeAnswer, p6aFast)
-	if line["input_tokens"] != float64(10) || line["output_tokens"] != float64(2) || strings.Contains(logs.String(), ownerSecret) || strings.Contains(logs.String(), replySecret) {
+	select {
+	case job := <-w.assistantJobs:
+		w.assistantJob(context.Background(), job)
+	default:
+		t.Fatal("session fallback did not queue an assistant turn")
+	}
+	line := logs.requireTurn(t, 1, routeWork, p6aWork)
+	if line["input_tokens"] != float64(100) || line["output_tokens"] != float64(20) || strings.Contains(logs.String(), ownerSecret) || strings.Contains(logs.String(), replySecret) {
 		t.Fatalf("usage=%v logs=%s", line, logs.String())
 	}
 }
@@ -570,6 +579,7 @@ func TestGD2SessionRoutingPrimitives(t *testing.T) {
 	if len(line) > 300 || strings.Contains(line, "\n") || strings.Contains(line, "secret") {
 		t.Fatalf("unsafe router line len=%d: %q", len(line), line)
 	}
+	line = sessionRouterLine(WorkSession{Repo: "acme/api", Branch: "nexus/session-fix-abcdef"}, "succeeded", summary)
 	if got := capRunes(oneLine(summary, 120), 120); !strings.Contains(line, got[:20]) {
 		t.Fatalf("latest summary missing from %q", line)
 	}
@@ -611,23 +621,33 @@ func TestGD2SessionWorkflowOrAssistantRoutingMatrix(t *testing.T) {
 			session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", Branch: "nexus/session-x-abcdef", State: WorkSessionOpen}
 			w, inbox, _, messages, local, plans, _, _ := gd2SessionWorker(model, session)
 			gd2SessionRoute(t, w, inbox, "owner request", int64(100+i))
-			_, got := messages.last(t)
 			switch tc.kind {
 			case "local":
+				_, got := messages.last(t)
 				if len(local.reqs) != 1 || local.reqs[0].SessionID != session.ID || strings.Contains(got, "Làm") || strings.Contains(got, "Huỷ") || !strings.HasPrefix(got, "▶ Đang làm (WF-") || plans.callCount() != 0 {
 					t.Fatalf("reply=%q local=%+v plans=%d", got, local.reqs, plans.callCount())
 				}
 			case "plan":
+				_, got := messages.last(t)
 				if plans.callCount() != 1 || len(local.reqs) != 0 || !strings.HasPrefix(got, "WF-") {
 					t.Fatalf("reply=%q local=%d plans=%d", got, len(local.reqs), plans.callCount())
 				}
 			case "answer":
+				_, got := messages.last(t)
 				if got != tc.reply || len(local.reqs) != 0 || plans.callCount() != 0 {
 					t.Fatalf("reply=%q local=%d plans=%d", got, len(local.reqs), plans.callCount())
 				}
 			case "assistant":
 				if len(local.reqs) != 0 || plans.callCount() != 0 {
 					t.Fatalf("local=%d plans=%d", len(local.reqs), plans.callCount())
+				}
+				select {
+				case job := <-w.assistantJobs:
+					if job.text != "owner request" || job.to.ThreadID != session.ThreadID {
+						t.Fatalf("job=%+v", job)
+					}
+				default:
+					t.Fatal("assistant fallback was not queued")
 				}
 			}
 		})
