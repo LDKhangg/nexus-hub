@@ -1005,34 +1005,57 @@ func TestGD2SessionTerminalAllowsPublishButActiveRefuses(t *testing.T) {
 	}
 }
 
-// TC-F9 (REQ-5): failed and interrupted close jobs send one fixed notice.
-// The finished event after an interruption does not send a second notice.
+// TC-F9 (REQ-5): interrupted and failed close jobs send their distinct fixed
+// notices once, while interrupted non-close work keeps the generic notice.
 func TestGD2SessionCloseFailureNoticeExactlyOnce(t *testing.T) {
-	payload, _ := json.Marshal(localJobPayload{Mode: "close", Session: &SessionPayload{Key: "session"}, CloseNotice: &SessionCloseNotice{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77}})
-	for _, tc := range []struct {
-		name string
-		run  func(*WorkerNotifier, WorkerJob)
-	}{
-		{"failed", func(n *WorkerNotifier, job WorkerJob) {
-			n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
-		}},
-		{"interrupted", func(n *WorkerNotifier, job WorkerJob) {
-			n.handle(context.Background(), workerNotice{kind: WorkerChangeInterrupted, job: job})
-			now := time.Now()
-			job.InterruptedAt = &now
-			n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			messages := &gd2SessionMessenger{}
-			n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages})
-			job := WorkerJob{ID: "close", State: WorkerJobFailed, Payload: payload}
-			tc.run(n, job)
-			if len(messages.text) != 1 || messages.text[0] != msgSessionCloseFailed {
-				t.Fatalf("messages=%q", messages.text)
-			}
-		})
-	}
+	closePayload, _ := json.Marshal(localJobPayload{Mode: "close", Session: &SessionPayload{Key: "session"}, CloseNotice: &SessionCloseNotice{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77}})
+
+	t.Run("interrupted only", func(t *testing.T) {
+		messages := &gd2SessionMessenger{}
+		n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages})
+		job := WorkerJob{ID: "close-interrupted", State: WorkerJobInterrupted, Payload: closePayload}
+		n.handle(context.Background(), workerNotice{kind: WorkerChangeInterrupted, job: job})
+		if len(messages.text) != 1 || messages.text[0] != msgSessionCloseInterrupted || strings.Contains(messages.text[0], "/done") {
+			t.Fatalf("messages=%q", messages.text)
+		}
+	})
+
+	t.Run("interrupted then failed", func(t *testing.T) {
+		messages := &gd2SessionMessenger{}
+		n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages})
+		job := WorkerJob{ID: "close-retried", State: WorkerJobInterrupted, Payload: closePayload}
+		n.handle(context.Background(), workerNotice{kind: WorkerChangeInterrupted, job: job})
+		now := time.Now()
+		job.State = WorkerJobFailed
+		job.InterruptedAt = &now
+		n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
+		if len(messages.text) != 2 || messages.text[0] != msgSessionCloseInterrupted || messages.text[1] != msgSessionCloseFailed {
+			t.Fatalf("messages=%q", messages.text)
+		}
+	})
+
+	t.Run("duplicate failed result", func(t *testing.T) {
+		messages := &gd2SessionMessenger{}
+		n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages})
+		job := WorkerJob{ID: "close-failed", State: WorkerJobFailed, Payload: closePayload}
+		n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
+		n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: job})
+		if len(messages.text) != 1 || messages.text[0] != msgSessionCloseFailed {
+			t.Fatalf("messages=%q", messages.text)
+		}
+	})
+
+	t.Run("non-close interruption", func(t *testing.T) {
+		messages := &gd2SessionMessenger{}
+		routes := newB3Routes()
+		n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages, Routes: routes})
+		job := WorkerJob{ID: "run-interrupted", WorkspaceID: p4WS, ExecutionID: 41, State: WorkerJobInterrupted}
+		n.handle(context.Background(), workerNotice{kind: WorkerChangeInterrupted, job: job})
+		want := "Máy local mất kết nối nên việc bị gián đoạn. Máy cũ có thể tiếp tục trong 24 giờ, hoặc chọn Thử lại / Huỷ."
+		if len(messages.text) != 1 || messages.text[0] != want || messages.text[0] == msgSessionCloseInterrupted || messages.text[0] == msgSessionCloseFailed {
+			t.Fatalf("messages=%q", messages.text)
+		}
+	})
 }
 
 // TC-24 (REQ-6): every accepted L6 phrase starts a session publish task when
