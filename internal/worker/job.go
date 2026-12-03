@@ -820,7 +820,7 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.Work
 		if res.FinalMessage != "" {
 			final = res.FinalMessage
 		}
-		if res.SessionID != "" {
+		if res.SessionID != "" && sessionIDRE.MatchString(res.SessionID) {
 			session = res.SessionID
 		}
 		if run == 0 && initialResume != "" && res.SessionMissing && !fellBack {
@@ -834,6 +834,8 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.Work
 			continue
 		}
 		switch {
+		case res.SessionMissing:
+			return final, session, r.result(behavior.WorkerStatusFailed, ReasonExecutorCrash, "The executor session was not found. The worktree is kept."), false
 		case errors.Is(err, ErrNotStarted):
 			return final, session, r.result(behavior.WorkerStatusFailed, ReasonExecutorCrash, "The executor could not be started on this machine."), false
 		case res.Cancelled || ctx.Err() != nil:
