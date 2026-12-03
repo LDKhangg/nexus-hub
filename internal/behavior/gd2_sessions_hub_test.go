@@ -55,6 +55,7 @@ type gd2SessionStore struct {
 	closeArg bool
 	events   *[]string
 	terminal map[int64]bool
+	readErr  error
 }
 
 func newGD2SessionStore() *gd2SessionStore {
@@ -86,6 +87,19 @@ func (s *gd2SessionStore) ByTopic(_ context.Context, ws string, chat, thread int
 		}
 	}
 	return WorkSession{}, ErrNotFound
+}
+
+func (s *gd2SessionStore) SessionContext(_ context.Context, ws, id string) (WorkSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readErr != nil {
+		return WorkSession{}, s.readErr
+	}
+	item, ok := s.items[id]
+	if !ok || item.WorkspaceID != ws {
+		return WorkSession{}, ErrNotFound
+	}
+	return item, nil
 }
 
 func (s *gd2SessionStore) LockForStart(_ context.Context, ws, id string, start func(WorkSession) (int64, error)) (int64, error) {
@@ -1009,11 +1023,54 @@ func TestGD2SessionTerminalAllowsPublishButActiveRefuses(t *testing.T) {
 // notices once, while interrupted non-close work keeps the generic notice.
 func TestGD2SessionCloseFailureNoticeExactlyOnce(t *testing.T) {
 	closePayload, _ := json.Marshal(localJobPayload{Mode: "close", Session: &SessionPayload{Key: "session"}, CloseNotice: &SessionCloseNotice{WorkspaceID: "ws", IntegrationID: "tg", ChatID: 9, ThreadID: 77}})
+	closeJob := WorkerJob{ID: "close-failed", WorkspaceID: "ws", State: WorkerJobFailed, Payload: closePayload}
 
-	t.Run("interrupted only", func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session WorkSession
+		readErr error
+		want    string
+	}{
+		{
+			name:    "closed session names preserved branch without done hint",
+			session: WorkSession{ID: "session", WorkspaceID: "ws", State: WorkSessionClosed, Branch: "nexus/session-abc123"},
+			want:    "Phiên đã tự đóng; worktree trên máy giữ phiên có thể vẫn còn, branch vẫn giữ: nexus/session-abc123.",
+		},
+		{
+			name:    "closing session keeps done hint",
+			session: WorkSession{ID: "session", WorkspaceID: "ws", State: WorkSessionClosing, Branch: "nexus/session-abc123"},
+			want:    msgSessionCloseFailed,
+		},
+		{
+			name:    "session read error keeps done hint",
+			readErr: errors.New("session read failed"),
+			want:    msgSessionCloseFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			messages := &gd2SessionMessenger{}
+			sessions := newGD2SessionStore()
+			if tc.session.ID != "" {
+				sessions.items[tc.session.ID] = tc.session
+			}
+			sessions.readErr = tc.readErr
+			n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages, Sessions: sessions})
+			n.handle(context.Background(), workerNotice{kind: WorkerChangeFinished, job: closeJob})
+			if len(messages.text) != 1 || messages.text[0] != tc.want {
+				t.Fatalf("messages=%q want=%q", messages.text, tc.want)
+			}
+			if tc.session.State == WorkSessionClosed && strings.Contains(messages.text[0], "/done") {
+				t.Fatalf("closed session message contains /done: %q", messages.text[0])
+			}
+		})
+	}
+
+	t.Run("interrupted ignores closed session", func(t *testing.T) {
 		messages := &gd2SessionMessenger{}
-		n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages})
-		job := WorkerJob{ID: "close-interrupted", State: WorkerJobInterrupted, Payload: closePayload}
+		sessions := newGD2SessionStore()
+		sessions.items["session"] = WorkSession{ID: "session", WorkspaceID: "ws", State: WorkSessionClosed, Branch: "nexus/session-abc123"}
+		n := NewWorkerNotifier(WorkerNotifierDeps{Messenger: messages, Sessions: sessions})
+		job := WorkerJob{ID: "close-interrupted", WorkspaceID: "ws", State: WorkerJobInterrupted, Payload: closePayload}
 		n.handle(context.Background(), workerNotice{kind: WorkerChangeInterrupted, job: job})
 		if len(messages.text) != 1 || messages.text[0] != msgSessionCloseInterrupted || strings.Contains(messages.text[0], "/done") {
 			t.Fatalf("messages=%q", messages.text)
