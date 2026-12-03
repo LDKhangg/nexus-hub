@@ -320,6 +320,17 @@ type assistantTurnResult struct {
 	conversationID int64
 }
 
+// assistantRouting carries a router call already made before an assistant job
+// was queued. Session topics use it to avoid routing twice without losing the
+// router metadata from the turn log.
+type assistantRouting struct {
+	route string
+	size  string
+	model string
+	usage domain.Usage
+	err   string
+}
+
 // assistantDecision and parseAssistantDecision are retained as a narrow
 // compatibility seam for callers that validated responses from the former
 // fixed-intent router. The open assistant no longer uses them.
@@ -440,6 +451,13 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		routerSize  string
 	)
 	routerSize = "none"
+	if job.routing != nil {
+		route = job.routing.route
+		routerSize = job.routing.size
+		routerUsage = job.routing.usage
+		routerErr = job.routing.err
+		routerRan, routerSteps = true, 1
+	}
 	if job.tier == "" && job.replyContext == "" && a.FastModel != "" {
 		if jp, ok := p.(domain.JSONProvider); ok && lastAssistantAsked(prior) {
 			route = routeWorkFollowup
@@ -679,6 +697,7 @@ type assistantJob struct {
 	// with a workflow target.
 	replyContext string
 	tier         string // "" lets the router decide; work and deep skip it
+	routing      *assistantRouting
 	replySuffix  string // fixed hub text appended after the model answer
 	images       []domain.ImagePart
 	photos       []PhotoRef
@@ -795,31 +814,7 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 		<-done
 	}
 	notice.Stop()
-	estUSD := 0.0
-	if a.EstimateUSD != nil {
-		estUSD = a.EstimateUSD(res.model, res.usage) + a.EstimateUSD(res.routerModel, res.routerUsage)
-		estUSD = math.Round(estUSD*1_000_000) / 1_000_000
-	}
-	slog.Info("assistant turn",
-		"route", res.route,
-		"size", res.size,
-		"model", res.model,
-		"steps", res.steps,
-		"input_tokens", res.usage.Input,
-		"output_tokens", res.usage.Output,
-		"cache_read_tokens", res.usage.CacheRead,
-		"cache_write_tokens", res.usage.CacheWrite,
-		"router_model", res.routerModel,
-		"router_input_tokens", res.routerUsage.Input,
-		"router_output_tokens", res.routerUsage.Output,
-		"router_cache_read_tokens", res.routerUsage.CacheRead,
-		"router_cache_write_tokens", res.routerUsage.CacheWrite,
-		"router_error", res.routerError,
-		"est_usd", estUSD,
-		"latency_ms", time.Since(started).Milliseconds(),
-		"images", len(job.images),
-		"fetches", res.fetches,
-	)
+	logAssistantTurn(a, res, started, len(job.images))
 	if ctx.Err() != nil {
 		return outcome{code: "assistant_cancelled"}
 	}
@@ -860,6 +855,34 @@ func (w *InboxWorker) assistantJob(ctx context.Context, job assistantJob) outcom
 		text += msgAssistantCut
 	}
 	return w.sendAssistantReplyWithModel(ctx, to, text, res.model)
+}
+
+func logAssistantTurn(a *Assistant, res assistantTurnResult, started time.Time, images int) {
+	estUSD := 0.0
+	if a.EstimateUSD != nil {
+		estUSD = a.EstimateUSD(res.model, res.usage) + a.EstimateUSD(res.routerModel, res.routerUsage)
+		estUSD = math.Round(estUSD*1_000_000) / 1_000_000
+	}
+	slog.Info("assistant turn",
+		"route", res.route,
+		"size", res.size,
+		"model", res.model,
+		"steps", res.steps,
+		"input_tokens", res.usage.Input,
+		"output_tokens", res.usage.Output,
+		"cache_read_tokens", res.usage.CacheRead,
+		"cache_write_tokens", res.usage.CacheWrite,
+		"router_model", res.routerModel,
+		"router_input_tokens", res.routerUsage.Input,
+		"router_output_tokens", res.routerUsage.Output,
+		"router_cache_read_tokens", res.routerUsage.CacheRead,
+		"router_cache_write_tokens", res.routerUsage.CacheWrite,
+		"router_error", res.routerError,
+		"est_usd", estUSD,
+		"latency_ms", time.Since(started).Milliseconds(),
+		"images", images,
+		"fetches", res.fetches,
+	)
 }
 
 // sendAssistantReply sends a cleaned answer as one or more ordered

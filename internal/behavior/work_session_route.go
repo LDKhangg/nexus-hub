@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/LDKhangg/nexus-hub/internal/domain"
@@ -142,32 +143,51 @@ func (w *InboxWorker) workSessionText(ctx context.Context, u InboundUpdate, to C
 		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: assistantTierWork}), true
 	}
 	hist, _ := a.threadHistoryFor(u.WorkspaceID, u.IntegrationID, u.ChatID, u.ThreadID)
-	d, _, routeErr := a.route(ctx, jp, hist.messagesForTurns(a.historyTurns()), line+"\n"+text, 0)
+	started := time.Now()
+	d, usage, routeErr := a.route(ctx, jp, hist.messagesForTurns(a.historyTurns()), line+"\n"+text, 0)
 	if routeErr != nil {
-		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: assistantTierWork}), true
+		routing := &assistantRouting{route: routeWorkFallback, size: "none", model: a.FastModel, usage: usage, err: routerErrorCode(routeErr)}
+		return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: assistantTierWork, routing: routing}), true
 	}
 	switch d.intent {
 	case routeClarify, routeAnswer:
+		logSessionRouterTurn(a, d, usage, started, true)
+		hist.add(text, d.reply)
 		return w.reply(ctx, to, d.reply, ""), true
 	case routeProgress:
+		reply, code := "Chưa có việc nào đang chạy trong phiên.", ""
 		if session.CurrentExecutionID > 0 {
-			return w.replyProgressView(ctx, u.WorkspaceID, to, session.CurrentExecutionID), true
+			view, viewErr := w.loadProgressView(ctx, u.WorkspaceID, session.CurrentExecutionID)
+			switch {
+			case errors.Is(viewErr, ErrNotAvailable):
+				reply, code = msgNotAvailable, "not_available"
+			case viewErr != nil:
+				reply, code = msgNotFound, "not_found"
+			default:
+				reply = view.Checklist(w.progressLocation(ctx, u.WorkspaceID))
+			}
 		}
-		return w.reply(ctx, to, "Chưa có việc nào đang chạy trong phiên.", ""), true
+		logSessionRouterTurn(a, d, usage, started, false)
+		hist.add(text, reply)
+		return w.reply(ctx, to, reply, code), true
 	case routeStartWork:
+		logSessionRouterTurn(a, d, usage, started, false)
 		if d.size == "large" {
 			return w.startSessionPlan(ctx, u, to, text, session), true
 		}
 		return w.startSessionLocalTask(ctx, u, to, text, session, "run"), true
 	case routeDeep:
 		if d.size != "none" {
+			logSessionRouterTurn(a, d, usage, started, false)
 			return w.startSessionPlan(ctx, u, to, text, session), true
 		}
 	case routeWork:
 		if d.size == "small" || d.size == "medium" {
+			logSessionRouterTurn(a, d, usage, started, false)
 			return w.startSessionLocalTask(ctx, u, to, text, session, "run"), true
 		}
 		if d.size == "large" {
+			logSessionRouterTurn(a, d, usage, started, false)
 			return w.startSessionPlan(ctx, u, to, text, session), true
 		}
 	}
@@ -175,7 +195,18 @@ func (w *InboxWorker) workSessionText(ctx context.Context, u InboundUpdate, to C
 	if d.intent == routeDeep {
 		tier = assistantTierDeep
 	}
-	return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: tier}), true
+	routing := &assistantRouting{route: d.intent, size: d.size, model: a.FastModel, usage: usage}
+	return w.queueAssistantJob(ctx, assistantJob{u: u, to: to, actor: actor, corr: corr, text: text, topicContext: line, tier: tier, routing: routing}), true
+}
+
+func logSessionRouterTurn(a *Assistant, d routerDecision, usage domain.Usage, started time.Time, answered bool) {
+	res := assistantTurnResult{route: d.intent, size: d.size, steps: 1}
+	if answered {
+		res.model, res.usage = a.FastModel, usage
+	} else {
+		res.routerModel, res.routerUsage = a.FastModel, usage
+	}
+	logAssistantTurn(a, res, started, 0)
 }
 
 func (w *InboxWorker) startSessionLocalTask(ctx context.Context, u InboundUpdate, to ChatRef, text string, session WorkSession, mode string) outcome {
