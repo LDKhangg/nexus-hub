@@ -222,6 +222,64 @@ func (s *WorkerStore) CreateSessionJob(ctx context.Context, workspaceID string, 
 	return s.createJob(ctx, workspaceID, executionID, stepID, requiredCaps, payload, pinnedDeviceID)
 }
 
+// EnsureSessionCloseJob creates at most one unfinished close job per session.
+func (s *WorkerStore) EnsureSessionCloseJob(ctx context.Context, workspaceID string, executionID int64, stepID string, requiredCaps []string, payload json.RawMessage, pinnedDeviceID, sessionID string) (behavior.WorkerJob, bool, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil {
+		return behavior.WorkerJob{}, false, invalid("workspace_id")
+	}
+	_, err = parseDBID(sessionID)
+	if err != nil || len(stepID) > 128 || executionID < 0 {
+		return behavior.WorkerJob{}, false, invalid("session close job")
+	}
+	capJSON, err := validateWorkerCaps(requiredCaps)
+	if err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	var decoded any
+	if len(payload) == 0 || len(payload) > behavior.WorkerMaxPayloadBytes || json.Unmarshal(payload, &decoded) != nil {
+		return behavior.WorkerJob{}, false, invalid("payload")
+	}
+	if _, ok := decoded.(map[string]any); !ok || payloadHasSecretKey(decoded) {
+		return behavior.WorkerJob{}, false, invalid("payload")
+	}
+	var pinned pgtype.UUID
+	if pinnedDeviceID != "" {
+		pinned, err = parseDBID(pinnedDeviceID)
+		if err != nil {
+			return behavior.WorkerJob{}, false, invalid("pinned_device_id")
+		}
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	defer s.rollback(tx)
+	q := s.q.WithTx(tx)
+	if err := q.LockSessionCloseJob(ctx, sessionID); err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	exists, err := q.HasUnfinishedSessionCloseJob(ctx, sqlc.HasUnfinishedSessionCloseJobParams{WorkspaceID: ws, SessionID: sessionID})
+	if err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	if exists {
+		return behavior.WorkerJob{}, false, tx.Commit(ctx)
+	}
+	row, err := q.CreateWorkerJob(ctx, sqlc.CreateWorkerJobParams{WorkspaceID: ws, ExecutionID: optInt8(executionID), StepID: stepID, RequiredCapabilities: capJSON, Payload: payload, PinnedDeviceID: pinned})
+	if err != nil {
+		return behavior.WorkerJob{}, false, topicError(err)
+	}
+	if err := q.InsertWorkerEvent(ctx, workerEvent(ws, pgtype.UUID{}, row.ID, behavior.WorkerEventJobCreated, "")); err != nil {
+		return behavior.WorkerJob{}, false, topicError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	s.signal()
+	return mapWorkerJob(row), true, nil
+}
+
 func (s *WorkerStore) createJob(ctx context.Context, workspaceID string, executionID int64, stepID string, requiredCaps []string, payload json.RawMessage, pinnedDeviceID string) (behavior.WorkerJob, error) {
 	ws, err := parseDBID(workspaceID)
 	if err != nil {
@@ -806,8 +864,8 @@ func (s *WorkerStore) ReportResult(ctx context.Context, device behavior.WorkerDe
 			return behavior.WorkerJob{}, false, invalid("session_id")
 		}
 		if err := q.FinishWorkSessionJob(ctx, sqlc.FinishWorkSessionJobParams{
-			ExecutorSessionID: r.ExecutorSessionID, DeviceID: ids.dev, ExecutionID: h.row.ExecutionID,
-			Mode: sessionResult.Mode, WorkspaceID: ids.ws, ID: sessionID,
+			ExecutorSessionID: r.ExecutorSessionID, DeviceID: ids.dev,
+			Mode: sessionResult.Mode, JobState: state, WorkspaceID: ids.ws, ID: sessionID,
 		}); err != nil {
 			return behavior.WorkerJob{}, false, err
 		}

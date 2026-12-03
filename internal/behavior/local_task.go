@@ -244,15 +244,24 @@ func (s *WorkerRunStep) Register(reg *workflow.Registry) error {
 // JobPayload). InstructionVersion is the highest instruction version it
 // contains; the worker ignores the key.
 type localJobPayload struct {
-	Repo               string          `json:"repo"`
-	TaskID             string          `json:"task_id"`
-	ClickUpTaskID      string          `json:"clickup_task_id"`
-	Title              string          `json:"title"`
-	AcceptanceHint     string          `json:"acceptance_hint,omitempty"`
-	Instruction        string          `json:"instruction"`
-	InstructionVersion int64           `json:"instruction_version"`
-	Session            *SessionPayload `json:"session,omitempty"`
-	Mode               string          `json:"mode,omitempty"`
+	Repo               string              `json:"repo"`
+	TaskID             string              `json:"task_id"`
+	ClickUpTaskID      string              `json:"clickup_task_id"`
+	Title              string              `json:"title"`
+	AcceptanceHint     string              `json:"acceptance_hint,omitempty"`
+	Instruction        string              `json:"instruction"`
+	InstructionVersion int64               `json:"instruction_version"`
+	Session            *SessionPayload     `json:"session,omitempty"`
+	Mode               string              `json:"mode,omitempty"`
+	CloseNotice        *SessionCloseNotice `json:"close_notice,omitempty"`
+}
+
+// SessionCloseNotice carries only routing identifiers for a failed close job.
+type SessionCloseNotice struct {
+	WorkspaceID   string `json:"workspace_id"`
+	IntegrationID string `json:"integration_id"`
+	ChatID        int64  `json:"chat_id"`
+	ThreadID      int64  `json:"thread_id"`
 }
 
 func localStepFail(code string, retryable bool) error {

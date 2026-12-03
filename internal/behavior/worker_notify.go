@@ -48,6 +48,8 @@ const (
 	workerNoticeQueue = 512
 )
 
+const msgSessionCloseFailed = "Không dọn được worktree của phiên; gửi /done để thử lại."
+
 // Waiting notice states kept on the route so a notice is sent once.
 const (
 	workerNoticeOffline = "offline"
@@ -111,7 +113,13 @@ func NewWorkerNotifier(d WorkerNotifierDeps) *WorkerNotifier {
 
 // WorkerJobChanged implements WorkerJobObserver. It never blocks.
 func (n *WorkerNotifier) WorkerJobChanged(_ context.Context, kind string, job WorkerJob) {
-	if n == nil || job.ExecutionID <= 0 {
+	if n == nil {
+		return
+	}
+	if job.ExecutionID <= 0 {
+		if n.isFailedSessionClose(kind, job) {
+			n.enqueue(workerNotice{kind: kind, job: job})
+		}
 		return
 	}
 	if kind == WorkerChangeProgress {
@@ -164,6 +172,10 @@ func (n *WorkerNotifier) handle(ctx context.Context, e workerNotice) {
 	hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	job := e.job
+	if job.ExecutionID <= 0 {
+		n.notifyFailedSessionClose(hctx, e.kind, job)
+		return
+	}
 	if e.kind == WorkerChangeProgress {
 		n.mu.Lock()
 		latest := n.progress[job.ID]
@@ -200,6 +212,30 @@ func (n *WorkerNotifier) handle(ctx context.Context, e workerNotice) {
 		delete(n.deferred, job.ID) // no progress edit after the result
 		n.mu.Unlock()
 		n.finished(hctx, route, job)
+	}
+}
+
+func (n *WorkerNotifier) isFailedSessionClose(kind string, job WorkerJob) bool {
+	var p localJobPayload
+	if json.Unmarshal(job.Payload, &p) != nil || p.Mode != "close" || p.Session == nil || p.CloseNotice == nil {
+		return false
+	}
+	if kind == WorkerChangeInterrupted {
+		return true
+	}
+	return kind == WorkerChangeFinished && (job.State == WorkerJobFailed || job.State == WorkerJobNeedsInput) && job.InterruptedAt == nil
+}
+
+func (n *WorkerNotifier) notifyFailedSessionClose(ctx context.Context, kind string, job WorkerJob) {
+	if !n.isFailedSessionClose(kind, job) || n.d.Messenger == nil {
+		return
+	}
+	var p localJobPayload
+	_ = json.Unmarshal(job.Payload, &p)
+	to := p.CloseNotice
+	_, err := n.d.Messenger.SendMessage(ctx, ChatRef{WorkspaceID: to.WorkspaceID, IntegrationID: to.IntegrationID, ChatID: to.ChatID, ThreadID: to.ThreadID}, OutMessage{Text: msgSessionCloseFailed})
+	if err != nil {
+		log.Print("worker notifier: session close failure message not sent")
 	}
 }
 

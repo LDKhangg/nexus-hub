@@ -265,6 +265,10 @@ type OrchestratorSessionFinder interface {
 	SessionForExecution(context.Context, string, int64) (WorkSession, error)
 }
 
+type orchestratorRouteFinder interface {
+	GetRoute(context.Context, string, int64) (LocalTaskRoute, error)
+}
+
 var _ orchestrator.WorkerJobs = OrchestratorJobs{}
 
 func orchestratorJob(j WorkerJob) orchestrator.WorkerJob {
@@ -289,6 +293,9 @@ func (a OrchestratorJobs) CreateJob(ctx context.Context, workspaceID string, exe
 	if a.Sessions != nil && a.SessionRoutes != nil && a.SessionJobs != nil {
 		session, sessionErr := a.Sessions.SessionForExecution(ctx, workspaceID, executionID)
 		if sessionErr == nil {
+			if session.State != WorkSessionOpen {
+				return orchestrator.WorkerJob{}, ErrSessionBusy
+			}
 			var p localJobPayload
 			if json.Unmarshal(payload, &p) != nil {
 				return orchestrator.WorkerJob{}, ErrInvalid
@@ -312,6 +319,15 @@ func (a OrchestratorJobs) CreateJob(ctx context.Context, workspaceID string, exe
 			caps = append(append([]string{}, caps...), CapabilitySession)
 			j, err = a.SessionJobs.CreateSessionJob(ctx, workspaceID, executionID, stepKey, caps, payload, session.DeviceID)
 		} else if errors.Is(sessionErr, ErrNotFound) {
+			if routes, ok := a.Routes.(orchestratorRouteFinder); ok {
+				route, routeErr := routes.GetRoute(ctx, workspaceID, executionID)
+				if routeErr == nil && route.SessionID != "" {
+					return orchestrator.WorkerJob{}, ErrSessionBusy
+				}
+				if routeErr != nil && !errors.Is(routeErr, ErrNotFound) {
+					return orchestrator.WorkerJob{}, routeErr
+				}
+			}
 			j, err = a.Jobs.CreateJob(ctx, workspaceID, executionID, stepKey, caps, payload)
 		} else {
 			return orchestrator.WorkerJob{}, sessionErr

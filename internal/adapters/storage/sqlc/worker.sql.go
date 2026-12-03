@@ -500,6 +500,28 @@ func (q *Queries) GetWorkerTelemetry(ctx context.Context, deviceID pgtype.UUID) 
 	return i, err
 }
 
+const hasUnfinishedSessionCloseJob = `-- name: HasUnfinishedSessionCloseJob :one
+SELECT EXISTS (
+    SELECT 1 FROM public.worker_jobs
+    WHERE workspace_id = $1
+      AND payload->'session'->>'key' = $2::text
+      AND payload->>'mode' = 'close'
+      AND state IN ('WAITING_FOR_WORKER', 'LEASED', 'RUNNING', 'CANCELLING', 'INTERRUPTED')
+)
+`
+
+type HasUnfinishedSessionCloseJobParams struct {
+	WorkspaceID pgtype.UUID
+	SessionID   string
+}
+
+func (q *Queries) HasUnfinishedSessionCloseJob(ctx context.Context, arg HasUnfinishedSessionCloseJobParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasUnfinishedSessionCloseJob, arg.WorkspaceID, arg.SessionID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertWorkerEvent = `-- name: InsertWorkerEvent :exec
 INSERT INTO public.worker_events (workspace_id, device_id, job_id, kind, reason_code)
 VALUES ($1, $2, $3, $4, $5)
@@ -803,6 +825,15 @@ func (q *Queries) ListWorkerTelemetry(ctx context.Context, workspaceID pgtype.UU
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockSessionCloseJob = `-- name: LockSessionCloseJob :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+func (q *Queries) LockSessionCloseJob(ctx context.Context, sessionID string) error {
+	_, err := q.db.Exec(ctx, lockSessionCloseJob, sessionID)
+	return err
 }
 
 const lockWorkerJob = `-- name: LockWorkerJob :one

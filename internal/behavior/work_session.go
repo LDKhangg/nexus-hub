@@ -65,6 +65,14 @@ type SessionJobCreator interface {
 	CreateSessionJob(context.Context, string, int64, string, []string, json.RawMessage, string) (WorkerJob, error)
 }
 
+type sessionCloseLocker interface {
+	BeginClose(context.Context, string, string) (WorkSession, error)
+}
+
+type sessionCloseJobEnsurer interface {
+	EnsureSessionCloseJob(context.Context, string, int64, string, []string, json.RawMessage, string, string) (WorkerJob, bool, error)
+}
+
 type WorkSessionTopics interface {
 	CreateTopic(context.Context, ChatRef, string) (int64, error)
 }
@@ -139,8 +147,17 @@ func (s *WorkSessions) DoneCommand(ctx context.Context, u InboundUpdate, to Chat
 	if session.State == WorkSessionClosed {
 		return sessionReply(ctx, s, to, msgSessionClosed, "session_closed")
 	}
-	if session.State == WorkSessionClosing {
-		return sessionReply(ctx, s, to, fmt.Sprintf("Đã đóng phiên. Branch vẫn giữ: %s.", session.Branch), "")
+	if locker, ok := s.Store.(sessionCloseLocker); ok {
+		session, err = locker.BeginClose(ctx, u.WorkspaceID, session.ID)
+	} else if session.State == WorkSessionOpen {
+		err = s.Store.Close(ctx, u.WorkspaceID, session.ID, true)
+		session.State = WorkSessionClosing
+	}
+	if err != nil {
+		return sessionReply(ctx, s, to, msgFailed, "handler_failed")
+	}
+	if session.State == WorkSessionClosed {
+		return sessionReply(ctx, s, to, msgSessionClosed, "session_closed")
 	}
 	if session.CurrentExecutionID > 0 && s.Workflows != nil {
 		_, err = s.Workflows.Cancel(ctx, workflow.Command{WorkspaceID: u.WorkspaceID, ExecutionID: session.CurrentExecutionID,
@@ -151,11 +168,13 @@ func (s *WorkSessions) DoneCommand(ctx context.Context, u InboundUpdate, to Chat
 	}
 	payload, _ := json.Marshal(localJobPayload{Repo: session.Repo, Mode: "close", Session: &SessionPayload{
 		Key: session.ID, Branch: session.Branch, Resume: session.ExecutorSessionID,
-	}})
-	if _, err := s.Jobs.CreateSessionJob(ctx, u.WorkspaceID, 0, "session-close", []string{CapabilitySession}, payload, session.DeviceID); err != nil {
-		return sessionReply(ctx, s, to, msgFailed, "handler_failed")
+	}, CloseNotice: &SessionCloseNotice{WorkspaceID: to.WorkspaceID, IntegrationID: to.IntegrationID, ChatID: to.ChatID, ThreadID: to.ThreadID}})
+	if jobs, ok := s.Jobs.(sessionCloseJobEnsurer); ok {
+		_, _, err = jobs.EnsureSessionCloseJob(ctx, u.WorkspaceID, 0, "session-close", []string{CapabilitySession}, payload, session.DeviceID, session.ID)
+	} else {
+		_, err = s.Jobs.CreateSessionJob(ctx, u.WorkspaceID, 0, "session-close", []string{CapabilitySession}, payload, session.DeviceID)
 	}
-	if err := s.Store.Close(ctx, u.WorkspaceID, session.ID, true); err != nil {
+	if err != nil {
 		return sessionReply(ctx, s, to, msgFailed, "handler_failed")
 	}
 	return sessionReply(ctx, s, to, fmt.Sprintf("Đã đóng phiên. Branch vẫn giữ: %s.", session.Branch), "")

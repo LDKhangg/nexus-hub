@@ -134,6 +134,39 @@ func (s *WorkSessionStore) LockForStart(ctx context.Context, workspaceID, sessio
 	return executionID, tx.Commit(ctx)
 }
 
+// BeginClose serializes with LockForStart and atomically moves an open session
+// to closing. A closing session is returned so /done can retry its close job.
+func (s *WorkSessionStore) BeginClose(ctx context.Context, workspaceID, sessionID string) (behavior.WorkSession, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil {
+		return behavior.WorkSession{}, invalid("workspace_id")
+	}
+	id, err := parseDBID(sessionID)
+	if err != nil {
+		return behavior.WorkSession{}, invalid("session_id")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return behavior.WorkSession{}, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+	row, err := q.LockWorkSession(ctx, sqlc.LockWorkSessionParams{WorkspaceID: ws, ID: id})
+	if err != nil {
+		return behavior.WorkSession{}, notFound(err)
+	}
+	if row.State == behavior.WorkSessionOpen {
+		if err := q.SetWorkSessionState(ctx, sqlc.SetWorkSessionStateParams{State: behavior.WorkSessionClosing, WorkspaceID: ws, ID: id}); err != nil {
+			return behavior.WorkSession{}, err
+		}
+		row.State = behavior.WorkSessionClosing
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return behavior.WorkSession{}, err
+	}
+	return mapWorkSession(row), nil
+}
+
 func (s *WorkSessionStore) SetResult(ctx context.Context, workspaceID, sessionID, executorSessionID, deviceID string) error {
 	ws, err := parseDBID(workspaceID)
 	if err != nil {

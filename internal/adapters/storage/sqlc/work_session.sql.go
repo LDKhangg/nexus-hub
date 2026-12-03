@@ -40,9 +40,8 @@ const finishWorkSessionJob = `-- name: FinishWorkSessionJob :exec
 UPDATE public.work_sessions s
 SET executor_session_id = COALESCE(NULLIF($1::text, ''), s.executor_session_id),
     device_id = COALESCE($2, s.device_id),
-    current_execution_id = CASE WHEN s.current_execution_id = $3 THEN NULL ELSE s.current_execution_id END,
-    state = CASE WHEN $4::text = 'close' THEN 'closed' ELSE s.state END,
-    closed_at = CASE WHEN $4::text = 'close' THEN now() ELSE s.closed_at END,
+    state = CASE WHEN $3::text = 'close' AND $4::text = 'SUCCEEDED' THEN 'closed' ELSE s.state END,
+    closed_at = CASE WHEN $3::text = 'close' AND $4::text = 'SUCCEEDED' THEN now() ELSE s.closed_at END,
     updated_at = now()
 WHERE s.workspace_id = $5 AND s.id = $6
 `
@@ -50,8 +49,8 @@ WHERE s.workspace_id = $5 AND s.id = $6
 type FinishWorkSessionJobParams struct {
 	ExecutorSessionID string
 	DeviceID          pgtype.UUID
-	ExecutionID       pgtype.Int8
 	Mode              string
+	JobState          string
 	WorkspaceID       pgtype.UUID
 	ID                pgtype.UUID
 }
@@ -60,8 +59,8 @@ func (q *Queries) FinishWorkSessionJob(ctx context.Context, arg FinishWorkSessio
 	_, err := q.db.Exec(ctx, finishWorkSessionJob,
 		arg.ExecutorSessionID,
 		arg.DeviceID,
-		arg.ExecutionID,
 		arg.Mode,
+		arg.JobState,
 		arg.WorkspaceID,
 		arg.ID,
 	)
@@ -101,10 +100,19 @@ func (q *Queries) GetWorkSession(ctx context.Context, arg GetWorkSessionParams) 
 }
 
 const getWorkSessionByExecution = `-- name: GetWorkSessionByExecution :one
-SELECT id, workspace_id, chat_id, thread_id, repo, name, branch, executor_session_id, device_id, state, current_execution_id, created_at, updated_at, closed_at FROM public.work_sessions
-WHERE workspace_id = $1 AND current_execution_id = $2
-  AND state = 'open'
-ORDER BY updated_at DESC LIMIT 1
+SELECT s.id, s.workspace_id, s.chat_id, s.thread_id, s.repo, s.name, s.branch, s.executor_session_id, s.device_id, s.state, s.current_execution_id, s.created_at, s.updated_at, s.closed_at FROM public.work_sessions s
+WHERE s.workspace_id = $1
+  AND (
+    s.current_execution_id = $2
+    OR s.id = (
+      SELECT r.session_id FROM public.worker_task_routes r
+      WHERE r.workspace_id = $1
+        AND r.execution_id = $2
+        AND r.session_id IS NOT NULL
+    )
+  )
+ORDER BY (s.current_execution_id = $2) DESC, s.updated_at DESC
+LIMIT 1
 `
 
 type GetWorkSessionByExecutionParams struct {
@@ -372,7 +380,7 @@ func (q *Queries) SetWorkSessionResult(ctx context.Context, arg SetWorkSessionRe
 
 const setWorkSessionState = `-- name: SetWorkSessionState :exec
 UPDATE public.work_sessions
-SET state = $1, current_execution_id = NULL, updated_at = now(),
+SET state = $1, updated_at = now(),
     closed_at = CASE WHEN $1::text = 'closed' THEN now() ELSE NULL END
 WHERE workspace_id = $2 AND id = $3
 `

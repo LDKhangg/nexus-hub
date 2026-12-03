@@ -13,10 +13,19 @@ SELECT * FROM public.work_sessions
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
 
 -- name: GetWorkSessionByExecution :one
-SELECT * FROM public.work_sessions
-WHERE workspace_id = sqlc.arg(workspace_id) AND current_execution_id = sqlc.arg(current_execution_id)
-  AND state = 'open'
-ORDER BY updated_at DESC LIMIT 1;
+SELECT s.* FROM public.work_sessions s
+WHERE s.workspace_id = sqlc.arg(workspace_id)
+  AND (
+    s.current_execution_id = sqlc.arg(current_execution_id)
+    OR s.id = (
+      SELECT r.session_id FROM public.worker_task_routes r
+      WHERE r.workspace_id = sqlc.arg(workspace_id)
+        AND r.execution_id = sqlc.arg(current_execution_id)
+        AND r.session_id IS NOT NULL
+    )
+  )
+ORDER BY (s.current_execution_id = sqlc.arg(current_execution_id)) DESC, s.updated_at DESC
+LIMIT 1;
 
 -- name: CountOpenWorkSessions :one
 SELECT count(*) FROM public.work_sessions
@@ -39,7 +48,7 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
 
 -- name: SetWorkSessionState :exec
 UPDATE public.work_sessions
-SET state = sqlc.arg(state), current_execution_id = NULL, updated_at = now(),
+SET state = sqlc.arg(state), updated_at = now(),
     closed_at = CASE WHEN sqlc.arg(state)::text = 'closed' THEN now() ELSE NULL END
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
 
@@ -53,9 +62,8 @@ RETURNING *;
 UPDATE public.work_sessions s
 SET executor_session_id = COALESCE(NULLIF(sqlc.arg(executor_session_id)::text, ''), s.executor_session_id),
     device_id = COALESCE(sqlc.narg(device_id), s.device_id),
-    current_execution_id = CASE WHEN s.current_execution_id = sqlc.arg(execution_id) THEN NULL ELSE s.current_execution_id END,
-    state = CASE WHEN sqlc.arg(mode)::text = 'close' THEN 'closed' ELSE s.state END,
-    closed_at = CASE WHEN sqlc.arg(mode)::text = 'close' THEN now() ELSE s.closed_at END,
+    state = CASE WHEN sqlc.arg(mode)::text = 'close' AND sqlc.arg(job_state)::text = 'SUCCEEDED' THEN 'closed' ELSE s.state END,
+    closed_at = CASE WHEN sqlc.arg(mode)::text = 'close' AND sqlc.arg(job_state)::text = 'SUCCEEDED' THEN now() ELSE s.closed_at END,
     updated_at = now()
 WHERE s.workspace_id = sqlc.arg(workspace_id) AND s.id = sqlc.arg(id);
 

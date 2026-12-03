@@ -50,6 +50,18 @@ INSERT INTO public.worker_jobs (workspace_id, execution_id, step_id, required_ca
 VALUES (sqlc.arg(workspace_id), sqlc.narg(execution_id), sqlc.arg(step_id), sqlc.arg(required_capabilities), sqlc.arg(payload), sqlc.narg(pinned_device_id))
 RETURNING *;
 
+-- name: LockSessionCloseJob :exec
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(session_id)::text, 0));
+
+-- name: HasUnfinishedSessionCloseJob :one
+SELECT EXISTS (
+    SELECT 1 FROM public.worker_jobs
+    WHERE workspace_id = sqlc.arg(workspace_id)
+      AND payload->'session'->>'key' = sqlc.arg(session_id)::text
+      AND payload->>'mode' = 'close'
+      AND state IN ('WAITING_FOR_WORKER', 'LEASED', 'RUNNING', 'CANCELLING', 'INTERRUPTED')
+);
+
 -- name: GetWorkerJob :one
 SELECT * FROM public.worker_jobs
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
