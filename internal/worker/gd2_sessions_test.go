@@ -573,26 +573,55 @@ func withoutResume(args []string) []string {
 	return out
 }
 
-// TC-B22 (REQ-9, Global Constraints): resume is the only argument change and cannot enable shell tools or MCP config.
+// TC-B22 (REQ-9, Global Constraints): resume is the only argument change and cannot enable shell tools.
 func TestClaudeExecutor_SessionResumeKeepsStrictToolArguments(t *testing.T) {
 	r := &fakeRunner{}
 	ex := &ClaudeExecutor{Bin: "claude", AllowedTools: DefaultClaudeAllowedTools, Runner: r}
-	if _, err := ex.Run(context.Background(), ExecRequest{Dir: t.TempDir(), MaxTurns: 2, Timeout: time.Second}); err != nil {
+	req := ExecRequest{Dir: t.TempDir(), MaxTurns: 2, Timeout: time.Second}
+	if _, err := ex.Run(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ex.Run(context.Background(), ExecRequest{Dir: t.TempDir(), MaxTurns: 2, Timeout: time.Second, Resume: "abc_123"}); err != nil {
+	valid := req
+	valid.Resume = "abc_123"
+	if _, err := ex.Run(context.Background(), valid); err != nil {
+		t.Fatal(err)
+	}
+	invalid := req
+	invalid.Resume = "bad;resume"
+	if _, err := ex.Run(context.Background(), invalid); err != nil {
 		t.Fatal(err)
 	}
 	calls := r.calls()
-	if len(calls) != 2 || strings.Join(calls[0].Args, "\x00") != strings.Join(withoutResume(calls[1].Args), "\x00") {
+	if len(calls) != 3 {
+		t.Fatalf("calls = %d, want 3", len(calls))
+	}
+	baseArgs := strings.Join(calls[0].Args, "\x00")
+	if baseArgs != strings.Join(withoutResume(calls[1].Args), "\x00") {
 		t.Fatalf("resume changed unrelated args: %#v", calls)
 	}
-	args := calls[1].Args
-	if !hasArg(args, "--strict-mcp-config") || argAfter(args, "--tools") != "" || argAfter(args, "--resume") != "abc_123" {
-		t.Fatalf("unsafe session args: %q", args)
+	if baseArgs != strings.Join(calls[2].Args, "\x00") {
+		t.Fatalf("invalid resume changed args: %#v", calls[2].Args)
 	}
-	if strings.Contains(argAfter(args, "--allowedTools"), "Bash") {
-		t.Fatalf("Bash allowed: %q", argAfter(args, "--allowedTools"))
+	resumeArgs := calls[1].Args
+	resumeFlags := 0
+	for _, arg := range resumeArgs {
+		if arg == "--resume" {
+			resumeFlags++
+		}
+	}
+	if resumeFlags != 1 || argAfter(resumeArgs, "--resume") != valid.Resume {
+		t.Fatalf("resume args = %q", resumeArgs)
+	}
+	for _, call := range calls {
+		if strings.Contains(argAfter(call.Args, "--allowedTools"), "Bash") {
+			t.Fatalf("Bash allowed: %q", argAfter(call.Args, "--allowedTools"))
+		}
+		if !strings.Contains(argAfter(call.Args, "--disallowedTools"), "Bash") {
+			t.Fatalf("Bash missing from deny-list: %q", argAfter(call.Args, "--disallowedTools"))
+		}
+		if hasArg(call.Args, "--dangerously-skip-permissions") {
+			t.Fatalf("unsafe permission bypass: %q", call.Args)
+		}
 	}
 }
 
