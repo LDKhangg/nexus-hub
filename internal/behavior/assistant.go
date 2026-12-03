@@ -488,7 +488,7 @@ func (w *InboxWorker) converse(ctx context.Context, job assistantJob) (assistant
 		}
 	}
 	if !answered {
-		if routerRan {
+		if routerRan && (routerSize == "small" || routerSize == "medium" || routerSize == "large") {
 			ownerText = "size: " + routerSize + "\n" + ownerText
 		}
 		if text := card.Text(); text != "" {
