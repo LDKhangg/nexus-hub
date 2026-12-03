@@ -188,7 +188,7 @@ var sessionDashRE = regexp.MustCompile(`-+`)
 
 func sessionSlug(name string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(name) {
+	for _, r := range strings.ToLower(foldVietnamese(name)) {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 			b.WriteRune(r)
