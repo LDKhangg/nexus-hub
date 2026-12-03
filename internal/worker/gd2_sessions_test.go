@@ -183,7 +183,7 @@ func TestSessionRun_FreshFallbackFailureIsFinal(t *testing.T) {
 				return second, nil
 			}
 			res := runPayload(t, e, 1, sessionRunPayload(t, "old_1", "H"))
-			if len(e.ex.requests()) != 2 || res.Status != behavior.WorkerStatusFailed {
+			if len(e.ex.requests()) != 2 || res.Status != behavior.WorkerStatusFailed || res.ReasonCode != ReasonExecutorCrash {
 				t.Fatalf("calls %d, result %+v", len(e.ex.requests()), res)
 			}
 		})
@@ -460,11 +460,15 @@ func TestSessionPayload_NonSessionCompatibility(t *testing.T) {
 	e := newJobEnv(t, "")
 	addFile(e)
 	res := e.runJob(t)
-	if res.Status != behavior.WorkerStatusSucceeded || res.PRURL != jobPRURL || !e.hasRef("refs/heads/"+res.Branch) {
+	if res.Status != behavior.WorkerStatusSucceeded || res.PRURL != jobPRURL || !e.hasRef("refs/heads/"+res.Branch) || e.gh.Load() != 1 {
 		t.Fatalf("non-session result %+v", res)
 	}
-	if _, err := os.Stat(e.worktree()); !os.IsNotExist(err) {
-		t.Fatalf("non-session worktree retained: %v", err)
+	wt := e.worktree()
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("Phase 7a worktree %q must be retained: %v", wt, err)
+	}
+	if filepath.Base(filepath.Dir(wt)) != worktreesSubdir || e.w.Repos.isSessionWorktreePath(wt) {
+		t.Fatalf("non-session worktree must stay under %s, got %q", worktreesSubdir, wt)
 	}
 	if _, err := ParsePayload([]byte(`{"repo":"owner/name","instruction":"x","mode":"run"}`)); err == nil {
 		t.Fatal("mode without session accepted")
