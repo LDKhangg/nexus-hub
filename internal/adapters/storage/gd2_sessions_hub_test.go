@@ -391,6 +391,14 @@ func TestGD2SessionCloseResultStateTransitions(t *testing.T) {
 // that job is terminal, concurrent retries create exactly one replacement.
 func TestGD2SessionCloseJobConcurrentDedupeAndRetry(t *testing.T) {
 	e := newW7(t)
+	store, err := NewWorkSessionStore(e.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd2OpenSession(t, e.ctx, store, gd2SessionA, 91)
+	if _, err := store.BeginClose(e.ctx, workspaceA, gd2SessionA); err != nil {
+		t.Fatal(err)
+	}
 	payload := gd2SessionPayload(t, "close", gd2SessionA)
 	createBatch := func() (int, behavior.WorkerJob) {
 		start := make(chan struct{})
