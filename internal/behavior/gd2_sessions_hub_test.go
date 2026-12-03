@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -339,7 +340,7 @@ func TestGD2SessionCommandLifecycleAndLimits(t *testing.T) {
 		if where.ThreadID != 77 || topics.title != "⚙ acme/api · Tên rất dài !!! 123456789012345678901234567890" {
 			t.Fatalf("destination=%+v title=%q", where, topics.title)
 		}
-		if !strings.HasPrefix(text, "⚙ Phiên làm việc · acme/api\nBranch: nexus/session-ten-rat-dai-12345678901-") || !strings.Contains(text, "\nNhắn yêu cầu ở đây") {
+		if !strings.HasPrefix(text, "⚙ Phiên làm việc · acme/api\nBranch: nexus/session-ten-rat-dai-123456789012-") || !strings.Contains(text, "\nNhắn yêu cầu ở đây") {
 			t.Fatalf("card=%q", text)
 		}
 		if len(store.items) != 1 {
@@ -348,6 +349,22 @@ func TestGD2SessionCommandLifecycleAndLimits(t *testing.T) {
 		for _, item := range store.items {
 			if !regexp.MustCompile(`^nexus/session-[a-z0-9-]{1,24}-[0-9a-f]{6}$`).MatchString(item.Branch) {
 				t.Fatalf("branch=%q", item.Branch)
+			}
+		}
+	})
+
+	t.Run("empty or symbol-only name gives slug s", func(t *testing.T) {
+		for _, name := range []string{"acme/api", "acme/api !!! ???", "acme/api 🚀🔥"} {
+			s, store, messages, _ := gd2SessionFixture()
+			s.SessionCommand(ctx, u, to, name)
+			_, text := messages.last(t)
+			if len(store.items) != 1 || !strings.Contains(text, "\nBranch: nexus/session-s-") {
+				t.Fatalf("name=%q card=%q sessions=%d", name, text, len(store.items))
+			}
+			for _, item := range store.items {
+				if !regexp.MustCompile(`^nexus/session-s-[0-9a-f]{6}$`).MatchString(item.Branch) {
+					t.Fatalf("name=%q branch=%q", name, item.Branch)
+				}
 			}
 		}
 	})
@@ -611,7 +628,9 @@ func TestGD2SessionWorkflowOrAssistantRoutingMatrix(t *testing.T) {
 		{"deep medium", routeDeep, "medium", "", "plan"},
 		{"deep large", routeDeep, "large", "", "plan"},
 		{"answer", routeAnswer, "none", "chào anh", "answer"},
-		{"clarify", routeClarify, "none", "anh nói rõ nhé", "answer"},
+		// D2: clarify needs >= 2 candidates; a session topic has none, so it is
+		// a router error and falls back to a queued assistant work turn.
+		{"clarify", routeClarify, "none", "anh nói rõ nhé", "assistant"},
 		{"work none", routeWork, "none", "", "assistant"},
 		{"deep none", routeDeep, "none", "", "assistant"},
 	}
@@ -823,5 +842,139 @@ func TestGD2SessionPinnedOfflineNoticeIsSentOncePerJob(t *testing.T) {
 
 	if route.WaitingNotice != workerNoticeOffline+":"+job.ID || len(messages.text) != 1 || messages.text[0] != "WF-41: "+msgSessionDeviceOffline {
 		t.Fatalf("notice=%q messages=%q", route.WaitingNotice, messages.text)
+	}
+}
+
+// gd2RunQueuedJob runs the one assistant job a session route queued.
+func gd2RunQueuedJob(t *testing.T, w *InboxWorker) {
+	t.Helper()
+	select {
+	case job := <-w.assistantJobs:
+		w.assistantJob(context.Background(), job)
+	default:
+		t.Fatal("no assistant job was queued")
+	}
+}
+
+func gd2SessionHistoryTexts(w *InboxWorker) []string {
+	h, _ := w.d.Assistant.threadHistoryFor("ws", "tg", 9, 77)
+	var out []string
+	for _, m := range h.messagesForTurns(10) {
+		out = append(out, m.Text)
+	}
+	return out
+}
+
+func gd2RequireNoSessionText(t *testing.T, logs *p6aLog, secrets ...string) {
+	t.Helper()
+	out := logs.String()
+	for _, s := range append(secrets, "session:") {
+		if s != "" && strings.Contains(out, s) {
+			t.Fatalf("log leaks %q: %s", s, out)
+		}
+	}
+}
+
+// Regression for S4b (REQ-3, REQ-10): a session router answer or progress
+// view is logged as one usage line and kept in the thread history.
+func TestGD2SessionRouterAnswerAndProgressLogUsageAndHistory(t *testing.T) {
+	const owner, reply = "owner-secret-1b7e", "reply-secret-5c2d"
+	t.Run("answer", func(t *testing.T) {
+		logs := p6aCaptureLog(t)
+		model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeAnswer, "none", reply)}}}
+		session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", State: WorkSessionOpen}
+		w, inbox, _, messages, local, plans, _, _ := gd2SessionWorker(model, session)
+		gd2SessionRoute(t, w, inbox, owner, 501)
+		_, got := messages.last(t)
+		line := logs.requireTurn(t, 1, routeAnswer, p6aFast)
+		if got != reply || len(local.reqs) != 0 || plans.callCount() != 0 ||
+			line["input_tokens"] != float64(10) || line["output_tokens"] != float64(2) ||
+			line["cache_read_tokens"] != float64(3) || line["cache_write_tokens"] != float64(4) ||
+			line["router_model"] != "" || line["router_input_tokens"] != float64(0) {
+			t.Fatalf("reply=%q line=%v", got, line)
+		}
+		if h := gd2SessionHistoryTexts(w); len(h) != 2 || h[0] != owner || h[1] != reply {
+			t.Fatalf("history=%q", h)
+		}
+		gd2RequireNoSessionText(t, logs, owner, reply)
+	})
+	t.Run("progress", func(t *testing.T) {
+		logs := p6aCaptureLog(t)
+		model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeProgress, "none", "")}}}
+		session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", CurrentExecutionID: 55, State: WorkSessionOpen}
+		w, inbox, _, messages, local, plans, _, reader := gd2SessionWorker(model, session)
+		reader.details[55] = phase6BDetail(55, "ws", workflow.StateCompleted)
+		gd2SessionRoute(t, w, inbox, owner, 502)
+		_, got := messages.last(t)
+		line := logs.requireTurn(t, 1, routeProgress, "")
+		if !strings.Contains(got, "WF-55") || len(local.reqs) != 0 || plans.callCount() != 0 ||
+			line["router_model"] != p6aFast || line["router_input_tokens"] != float64(10) || line["router_output_tokens"] != float64(2) {
+			t.Fatalf("reply=%q line=%v", got, line)
+		}
+		if h := gd2SessionHistoryTexts(w); len(h) != 2 || h[0] != owner || h[1] != got {
+			t.Fatalf("history=%q reply=%q", h, got)
+		}
+		gd2RequireNoSessionText(t, logs, owner)
+	})
+}
+
+// Regression for S4b (REQ-3): start_work logs the router usage before the
+// local task starts, so the router call is not lost.
+func TestGD2SessionStartWorkLogsRouterUsage(t *testing.T) {
+	const owner = "owner-secret-77aa"
+	logs := p6aCaptureLog(t)
+	model := &p6aModel{json: []p6aJSONStep{{resp: gd2Decision(routeStartWork, "small", "")}}}
+	session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", Branch: "nexus/session-x-abcdef", State: WorkSessionOpen}
+	w, inbox, _, _, local, plans, _, _ := gd2SessionWorker(model, session)
+	gd2SessionRoute(t, w, inbox, owner, 503)
+	line := logs.requireTurn(t, 1, routeStartWork, "")
+	if len(local.reqs) != 1 || plans.callCount() != 0 || line["size"] != "small" || line["router_model"] != p6aFast ||
+		line["router_input_tokens"] != float64(10) || line["router_output_tokens"] != float64(2) ||
+		line["router_cache_read_tokens"] != float64(3) || line["router_cache_write_tokens"] != float64(4) {
+		t.Fatalf("local=%d line=%v", len(local.reqs), line)
+	}
+	gd2RequireNoSessionText(t, logs, owner)
+}
+
+// Regression for S4b (REQ-3, REQ-10): a queued session work turn keeps the
+// router metadata; a router error is work_fallback with the error code; the
+// owner turn has no "size: " line for size none.
+func TestGD2SessionQueuedTurnKeepsRouterMetadata(t *testing.T) {
+	const owner = "owner-secret-93cd"
+	cases := []struct {
+		name      string
+		step      p6aJSONStep
+		route     string
+		routerErr string
+		in        float64
+	}{
+		{"work none", p6aJSONStep{resp: gd2Decision(routeWork, "none", "")}, routeWork, "", 10},
+		{"router error", p6aJSONStep{err: errors.New("boom-secret")}, routeWorkFallback, routerErrProvider, 0},
+		{"clarify without candidates", p6aJSONStep{resp: gd2Decision(routeClarify, "none", "anh nói rõ nhé")}, routeWorkFallback, routerErrBadIntent, 10},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := p6aCaptureLog(t)
+			model := &p6aModel{json: []p6aJSONStep{tc.step}}
+			session := WorkSession{ID: "session", WorkspaceID: "ws", ChatID: 9, ThreadID: 77, Repo: "acme/api", Branch: "nexus/session-x-abcdef", State: WorkSessionOpen}
+			w, inbox, _, _, local, plans, _, _ := gd2SessionWorker(model, session)
+			gd2SessionRoute(t, w, inbox, owner, int64(510+i))
+			if len(local.reqs) != 0 || plans.callCount() != 0 {
+				t.Fatalf("local=%d plans=%d", len(local.reqs), plans.callCount())
+			}
+			gd2RunQueuedJob(t, w)
+			line := logs.requireTurn(t, 1, tc.route, p6aWork)
+			if line["router_model"] != p6aFast || line["router_error"] != tc.routerErr || line["router_input_tokens"] != tc.in || line["size"] != "none" {
+				t.Fatalf("line=%v", line)
+			}
+			if len(model.toolReqs) != 1 {
+				t.Fatalf("tool requests=%d", len(model.toolReqs))
+			}
+			sent := fmt.Sprintf("%+v", model.toolReqs[0].Turns)
+			if !strings.Contains(sent, owner) || strings.Contains(sent, "size: ") {
+				t.Fatalf("owner turn=%q", sent)
+			}
+			gd2RequireNoSessionText(t, logs, owner, "boom-secret", "anh nói rõ nhé")
+		})
 	}
 }
