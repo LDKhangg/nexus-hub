@@ -358,8 +358,7 @@ func TestShell_OwnerCachesNeverInSettingsOrArgs(t *testing.T) {
 	t.Setenv("GOMODCACHE", ownerMod)
 	t.Setenv("GOCACHE", ownerBuild)
 	t.Setenv("GOPATH", filepath.Join(home, "go"))
-	e := newJobEnv(t, "")
-	e.w.shell = ShellCheck{OK: true}
+	e := shellJobEnv(t, true)
 	var req ExecRequest
 	e.ex.run = func(_ context.Context, _ int, r ExecRequest) (ExecResult, error) { req = r; return ExecResult{}, nil }
 	runPayload(t, e, 1, sessionRunPayload(t, "", ""))
@@ -373,7 +372,7 @@ func TestShell_OwnerCachesNeverInSettingsOrArgs(t *testing.T) {
 			t.Errorf("owner cache %s leaked into settings or args", owner)
 		}
 	}
-	mod, build := shellCacheDirs(e.w.Cfg.StateDir)
+	mod, build := sessionShellCacheDirs(e.w.Cfg.StateDir, testSessionKey)
 	for _, p := range []string{mod, build} {
 		if !strings.Contains(settings, p) || !strings.Contains(args, p) {
 			t.Errorf("private cache %s missing from settings or args", p)
@@ -565,6 +564,17 @@ func TestShellEnv(t *testing.T) {
 	}
 }
 
+// stubShellCapable makes the per-job shell re-check pass (Fix 1 / R4): the
+// executor reports ShellMinVersion and bwrap and socat resolve.
+func stubShellCapable(t *testing.T, e *jobEnv) {
+	t.Helper()
+	old := lookPathFunc
+	lookPathFunc = lookAll("bwrap", "socat")
+	t.Cleanup(func() { lookPathFunc = old })
+	v := ShellMinVersion
+	e.ex.ver = &v
+}
+
 // E-series helpers.
 func shellJobEnv(t *testing.T, shellOK bool) *jobEnv {
 	t.Helper()
@@ -573,6 +583,7 @@ func shellJobEnv(t *testing.T, shellOK bool) *jobEnv {
 	if !shellOK {
 		e.w.shell.Reason = ShellReasonBwrap
 	}
+	stubShellCapable(t, e)
 	return e
 }
 
