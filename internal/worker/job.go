@@ -909,7 +909,7 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.Work
 	env := ExecutorEnv(os.Environ(), ghDir)
 	var shell *ShellSpec
 	if r.shell {
-		spec, cleanup, err := r.prepareShell()
+		spec, cleanup, err := r.prepareShell(env)
 		defer cleanup()
 		if err != nil {
 			r.shell = false
@@ -1026,7 +1026,7 @@ func subscriptionLimitSummary(res ExecResult) string {
 // prepareShell builds the sandbox spec of a session run: the per-job temp
 // dir with bin/nexus, the Go cache dirs, and the deny and allow lists. The
 // returned cleanup removes the temp dir and is always safe to call.
-func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
+func (r *jobRun) prepareShell(env []string) (*ShellSpec, func(), error) {
 	tmp := filepath.Join(r.j.Dir(), "tmp")
 	cleanup := func() { _ = os.RemoveAll(tmp) }
 	_ = os.RemoveAll(tmp) // a stale dir from an earlier attempt
@@ -1066,7 +1066,7 @@ func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
 	if r.ws.Clone != "" {
 		read = append(read, filepath.Join(r.ws.Clone, ".git"))
 	}
-	read = append(read, shellPathReadDirs(home, os.Getenv("PATH"), exe)...)
+	read = append(read, shellPathReadDirs(home, envValue(env, "PATH"), exe)...)
 	return &ShellSpec{TempDir: tmp, WriteDirs: write, ReadDirs: read, DenyRead: dedupe(deny),
 		Domains: append([]string(nil), domains...), Mailbox: filepath.Join(tmp, "nexus"), GoModCache: modCache, GoBuildCache: buildCache}, cleanup, nil
 }
