@@ -5,7 +5,9 @@ package github
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -29,9 +31,10 @@ func (e *GitHubError) Error() string { return "github: " + e.Code }
 
 // Client calls the REST API with per-call credentials.
 type Client struct {
-	http    *http.Client
-	creds   Credentials
-	baseURL string
+	http     *http.Client
+	creds    Credentials
+	baseURL  string
+	download *http.Client // redirect targets of DoRaw; nil: DoRaw refuses redirects
 }
 
 func NewClient(httpc *http.Client, creds Credentials) *Client {
@@ -112,4 +115,81 @@ func NewClientAt(baseURL string, httpc *http.Client, creds Credentials) *Client 
 	c := NewClient(httpc, creds)
 	c.baseURL = baseURL
 	return c
+}
+
+// ArtifactDownloadHosts are the hosts a workflow artifact download is
+// redirected to. A download client built for DoRaw allows only these.
+func ArtifactDownloadHosts() []string {
+	hosts := []string{"pipelines.actions.githubusercontent.com"}
+	for i := 0; i < 20; i++ {
+		hosts = append(hosts, "productionresultssa"+strconv.Itoa(i)+".blob.core.windows.net")
+	}
+	return hosts
+}
+
+// WithDownloadClient sets the client DoRaw uses for the redirect target of
+// an artifact download. It must restrict hosts (netguard) and never follow
+// redirects.
+func (c *Client) WithDownloadClient(hc *http.Client) *Client {
+	c.download = hc
+	return c
+}
+
+// DoRaw performs one GET as account and returns the body, at most limit
+// bytes (more is code "too_large"). A redirect (an artifact zip) is followed
+// once, over https, without credentials, with the download client.
+func (c *Client) DoRaw(ctx context.Context, workspaceID string, account tenant.GitHubAccount, repo string, perms map[string]string, path string, limit int64) ([]byte, error) {
+	if c.creds == nil {
+		return nil, &GitHubError{Code: "missing_credentials"}
+	}
+	tok, err := c.creds.Token(ctx, workspaceID, account, repo, perms)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, &GitHubError{Code: "invalid_request"}
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("User-Agent", "nexus-hub")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, transportErr(err)
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		loc := resp.Header.Get("Location")
+		resp.Body.Close()
+		u, perr := url.Parse(loc)
+		if c.download == nil || perr != nil || u.Scheme != "https" || u.User != nil || u.Host == "" {
+			return nil, &GitHubError{Code: "download_unavailable"}
+		}
+		dreq, derr := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if derr != nil {
+			return nil, &GitHubError{Code: "invalid_request"}
+		}
+		dreq.Header.Set("User-Agent", "nexus-hub")
+		if resp, err = c.download.Do(dreq); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, transportErr(err)
+		}
+	}
+	defer resp.Body.Close()
+	if gerr := statusErr(resp); gerr != nil {
+		return nil, gerr
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, &GitHubError{Code: "network_error", Retryable: true}
+	}
+	if int64(len(data)) > limit {
+		return nil, &GitHubError{Code: "too_large"}
+	}
+	return data, nil
 }

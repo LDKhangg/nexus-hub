@@ -233,6 +233,7 @@ func run() error {
 			Routes: taskStore, Messenger: messenger, Topics: topics, Approvals: behaviors,
 			Devices: workerStore, Telemetry: workerStore, Profiles: behaviors, Thresholds: thresholds, Waker: taskStore,
 			Sessions: taskStore, ReportButtons: reports,
+			SessionCI: buildSessionCI(s, resolver, redactor, integrations, ag.known),
 		})
 		step := &behavior.WorkerRunStep{Jobs: workerStore, Routes: taskStore, Instructions: ag.conversations, Queued: workerNotifier}
 		if err := step.Register(reg); err != nil {
@@ -334,7 +335,7 @@ func run() error {
 	e.Match([]string{http.MethodGet, http.MethodHead}, "/healthz", func(c echo.Context) error {
 		return c.String(http.StatusOK, "ok")
 	})
-	httpdelivery.NewWorkerHandler(workerStore, workerStore).WithLeases(workerStore, &behavior.LocalTaskInstructions{Routes: taskStore, Reader: ag.conversations}).Register(e)
+	httpdelivery.NewWorkerHandler(workerStore, workerStore).WithLeases(workerStore, &behavior.LocalTaskInstructions{Routes: taskStore, Reader: ag.conversations}).WithSessionHelper(workerNotifier).Register(e)
 	e.POST("/webhook/telegram/:integrationID", telegramHandler.Handle, webhookMetrics(ops.hub, metrics.SourceTelegram))
 	e.POST("/webhook/:source/:integrationID", handler.HandleWebhook, webhookMetrics(ops.hub, ""))
 	// /metrics is never on the public server: its own loopback listener

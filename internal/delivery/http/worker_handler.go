@@ -41,6 +41,7 @@ type WorkerHandler struct {
 	knownTokens   *knownTokenSet                   // hashes of tokens that authenticated; skip authFailures
 	leases        behavior.WorkerLeases            // nil: poll always answers 204
 	instructions  behavior.WorkerInstructionSource // nil: no instructions
+	sessionHelper behavior.WorkerSessionHelper     // nil: ci and say answer 404
 	pollWait      time.Duration                    // long-poll cap (W6)
 	pollRecheck   time.Duration                    // re-check interval while waiting
 	stopping      chan struct{}                    // closed on server shutdown: polls end with 204
@@ -86,6 +87,8 @@ func (h *WorkerHandler) Register(e *echo.Echo) {
 	g.POST("/jobs/:id/heartbeat", h.Heartbeat)
 	g.POST("/jobs/:id/progress", h.Progress)
 	g.POST("/jobs/:id/result", h.Result)
+	g.POST("/jobs/:id/ci", h.CI)
+	g.POST("/jobs/:id/say", h.Say)
 }
 
 func workerError(c echo.Context, status int, msg string) error {
