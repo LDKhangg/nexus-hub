@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ type ExecRequest struct {
 	Resume   string        // executor session to continue ("" = new)
 	FollowUp bool          // use the follow-up prompt
 	Env      []string      // nil: the scrubbed worker environment (ExecutorEnv in a job)
+	Shell    *ShellSpec    // non-nil: Bash runs inside the sandbox (claude only)
 	OnStart  func(pid int)
 }
 
@@ -90,11 +92,28 @@ func (e *ClaudeExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, 
 	if req.FollowUp {
 		prompt = followUpPrompt
 	}
+	allowed, disallowed := e.AllowedTools, claudeDisallowedTools
+	if req.Shell != nil {
+		allowed = append(append([]string{}, e.AllowedTools...), "Bash")
+		disallowed = make([]string, 0, len(claudeDisallowedTools))
+		for _, t := range claudeDisallowedTools {
+			if t != "Bash" {
+				disallowed = append(disallowed, t)
+			}
+		}
+	}
 	args := []string{"-p", prompt, "--output-format", "stream-json", "--verbose", "--max-turns", strconv.Itoa(max(req.MaxTurns, 1)),
 		"--permission-mode", "acceptEdits",
-		"--allowedTools", strings.Join(e.AllowedTools, ","),
-		"--disallowedTools", strings.Join(claudeDisallowedTools, ","),
-		"--settings", claudeSettingsJSON}
+		"--allowedTools", strings.Join(allowed, ","),
+		"--disallowedTools", strings.Join(disallowed, ","),
+		"--settings", ClaudeSettingsJSON(req.Shell)}
+	if req.Shell != nil {
+		for _, d := range req.Shell.allWriteDirs() {
+			if filepath.Clean(d) != filepath.Clean(req.Dir) {
+				args = append(args, "--add-dir", d)
+			}
+		}
+	}
 	if e.Model != "" {
 		args = append(args, "--model", e.Model)
 	}

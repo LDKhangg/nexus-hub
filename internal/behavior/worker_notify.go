@@ -75,6 +75,8 @@ type WorkerNotifierDeps struct {
 	Thresholds WorkerThresholds
 	Waker      LocalTaskWaker
 	Sessions   workerSessionReader
+	// SessionCI answers the CI call of a session helper. Nil: not available.
+	SessionCI SessionCIReader
 	// ReportButtons adds "📤 Đăng lên ClickUp" to the final report of a
 	// /task job on a ClickUp task. Nil: no button.
 	ReportButtons ExecutionReportButtons
@@ -98,6 +100,9 @@ type WorkerNotifier struct {
 	lastEdit map[int64]time.Time   // per execution
 	lastText map[int64]string      // text of the progress message, per execution
 	deferred map[string]*WorkerJob // newest progress held back by the edit gap, per job
+
+	sayCount   map[string]int  // session notes posted, per job id; forgotten when the job ends
+	shellNoted map[string]bool // sessions that got the no-shell note
 }
 
 type workerNotice struct {
@@ -218,6 +223,7 @@ func (n *WorkerNotifier) handle(ctx context.Context, e workerNotice) {
 	case WorkerChangeFinished:
 		n.mu.Lock()
 		delete(n.deferred, job.ID) // no progress edit after the result
+		delete(n.sayCount, job.ID)
 		n.mu.Unlock()
 		n.finished(hctx, route, job)
 	}
@@ -260,6 +266,7 @@ func (n *WorkerNotifier) notifyFailedSessionClose(ctx context.Context, kind stri
 
 func (n *WorkerNotifier) finished(ctx context.Context, route LocalTaskRoute, job WorkerJob) {
 	ref := workflow.FormatRef(job.ExecutionID)
+	n.noteNoShell(ctx, route, job)
 	if route.Mode == "publish" {
 		switch job.State {
 		case WorkerJobSucceeded:

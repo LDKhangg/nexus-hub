@@ -43,11 +43,18 @@ exist, look here and tell the Lead; never guess or read an older copy.
 | **Implementer** | opencode agent `implementer` (`.opencode/agents/implementer.md`, model `openai/gpt-5.6-sol#medium`) | writes the production code for one brief, runs the compile checks, commits locally, returns an Implementer Report | writes or edits tests; runs `go test`; changes other tasks' scope; pushes |
 | **Tester** | opencode agent `tester` (`.opencode/agents/tester.md`, model `openai/gpt-5.6-sol#medium`); full guide `docs/agents/tester.md` | designs test cases from the requirements (requirement, human-behaviour and abuse cases), writes and commits test files, reads the CI run, returns a Test Report | edits production code; weakens tests to pass; pushes |
 | **Reviewer** | opencode agent `reviewer` (`.opencode/agents/reviewer.md`, model `openai/gpt-6-sol#medium`, read-only); full guide `docs/agents/reviewer.md` | judges the branch against the requirements, real user journeys and the constraints; returns a Review Report with proven findings | edits files; runs `go test`; commits |
+| **Hub session worker** | the Claude executor inside a hub `/session` topic on the owner's PC | writes production code and tests on its session branch, runs `scripts/check.sh` and the sandboxed shell, reads CI with `nexus ci` | pushes, merges, runs the full suite locally, edits `docs/product/PCC-001.md` |
 | **Owner** | the human | approves plans and Test Plans, watches or steers any agent session in the opencode window, pushes branches so CI runs, approves merge | n/a |
 
 If you are an opencode agent, your role is your agent name; your agent file
 and this file are your rules. The tool permissions in `.opencode/agents/`
 enforce the "Never does" column (deny by default, then an allow list).
+
+The session loop is separate from the opencode loop: the owner talks in a
+`/session` topic, the worker edits and checks on its session branch, "push"
+makes the hub push the branch so CI runs, and the owner merges through the
+Phase 9 approval. The opencode Implementer/Tester/Reviewer loop below stays
+for phases the Lead plans in the CLI.
 
 ## Handoff between Claude and opencode
 

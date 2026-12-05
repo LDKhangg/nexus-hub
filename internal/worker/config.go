@@ -39,6 +39,7 @@ const (
 	maxConfigBytes          = 64 << 10
 	maxTestCommandArgs      = 32
 	maxAllowedTools         = 64
+	maxShellDomains         = 32
 	defaultConfigName       = "worker.yaml"
 	defaultTokenName        = "worker-token"
 	defaultStateSubdir      = "nexus-hub/worker"
@@ -81,6 +82,10 @@ const claudeSettingsJSON = `{"permissions":{"blockReadsOutsideWorkingDirectories
 
 // ClaudeMinVersion is the first claude release that honours the block keys.
 const ClaudeMinVersion = "2.1.314"
+
+// ShellMinVersion is the first claude release checked to honour the Bash
+// sandbox settings keys; an older one would run Bash unsandboxed.
+const ShellMinVersion = "2.1.337"
 
 var claudeVersionRE = regexp.MustCompile(`^(\d+)\.(\d+)(?:\.(\d+))?`)
 
@@ -148,9 +153,15 @@ type ExecutorPaths struct {
 
 // ClaudeConfig tunes `claude -p`.
 type ClaudeConfig struct {
-	Model        string   `yaml:"model"`
-	ProbeModel   string   `yaml:"probe_model"`
-	AllowedTools []string `yaml:"allowed_tools"`
+	Model        string            `yaml:"model"`
+	ProbeModel   string            `yaml:"probe_model"`
+	AllowedTools []string          `yaml:"allowed_tools"`
+	Shell        ClaudeShellConfig `yaml:"shell"`
+}
+
+// ClaudeShellConfig tunes the Bash sandbox of session runs.
+type ClaudeShellConfig struct {
+	AllowedDomains []string `yaml:"allowed_domains"` // empty: DefaultShellDomains
 }
 
 // OpencodeConfig tunes `opencode run`.
@@ -181,6 +192,7 @@ type ClickUpConfig struct {
 var (
 	repoKeyRE     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
 	modelRE       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$`)
+	shellDomainRE = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 	allowedToolRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}(\([^()\n]{1,200}\))?$`)
 )
 
@@ -331,6 +343,14 @@ func (c *Config) normalize(home string) error {
 		}
 		if strings.Contains(t, "//") || strings.Contains(t, "~/") || strings.Contains(t, "..") {
 			return bad("claude.allowed_tools (no absolute, home or .. paths)")
+		}
+	}
+	if len(c.Claude.Shell.AllowedDomains) > maxShellDomains {
+		return bad("claude.shell.allowed_domains")
+	}
+	for _, d := range c.Claude.Shell.AllowedDomains {
+		if len(d) > 253 || !shellDomainRE.MatchString(d) {
+			return bad("claude.shell.allowed_domains (host name or *.host)")
 		}
 	}
 	if len(c.Claude.AllowedTools) == 0 {

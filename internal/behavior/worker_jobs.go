@@ -167,6 +167,7 @@ type WorkerResult struct {
 	ArtifactRefs      []string    `json:"artifact_refs"`
 	Usage             WorkerUsage `json:"usage"`
 	ExecutorSessionID string      `json:"executor_session_id"`
+	Shell             *bool       `json:"shell,omitempty"`
 }
 
 // WorkerUsage is the executor usage of one job.

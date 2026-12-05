@@ -59,6 +59,7 @@ type Worker struct {
 	active       string
 	rateLimit    *RateLimitSnapshot
 	quotaProbeAt time.Time
+	shell        ShellCheck // set once at start, before the first poll
 }
 
 // New wires a Worker with the real hub client, executor, git/gh, ClickUp
@@ -136,6 +137,15 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.logf("worker: started (executor %s)", w.Exec.Name())
 	if !w.executorSupported(ctx) {
 		w.logf("worker: claude is older than %s or its version is unknown; jobs will fail with executor_unsupported", ClaudeMinVersion)
+	}
+	w.shell = currentShellCheck(w.Exec, w.Exec.Version(ctx))
+	if h, ok := w.Hub.(*HTTPHub); ok {
+		h.Shell = w.shell.OK
+	}
+	if w.shell.OK {
+		w.logf("worker: shell on")
+	} else {
+		w.logf("worker: shell off (%s)", w.shell.Reason)
 	}
 	if err := w.Recover(ctx); err != nil {
 		return err

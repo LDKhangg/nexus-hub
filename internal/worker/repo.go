@@ -300,7 +300,7 @@ func (r *Repos) PrepareWorktree(ctx context.Context, clone, jobID, branch, defau
 	if err := r.excludePrivate(ctx, wt); err != nil {
 		return "", "", errWorkspace
 	}
-	if err := os.MkdirAll(filepath.Join(wt, privateDirName), 0o700); err != nil {
+	if err := ensurePrivateDir(wt); err != nil {
 		return "", "", errWorkspace
 	}
 	return wt, base, nil
@@ -345,7 +345,7 @@ func (r *Repos) PrepareSessionWorktree(ctx context.Context, clone, key, branch, 
 	if err := r.excludePrivate(ctx, wt); err != nil {
 		return "", errWorkspace
 	}
-	if err := os.MkdirAll(filepath.Join(wt, privateDirName), 0o700); err != nil {
+	if err := ensurePrivateDir(wt); err != nil {
 		return "", errWorkspace
 	}
 	return wt, nil
