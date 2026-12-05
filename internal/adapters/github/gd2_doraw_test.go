@@ -96,8 +96,15 @@ func TestHBDoRawRefusesUnsafeRedirects(t *testing.T) {
 			c := NewClientAt(apiSrv.URL, apiSrv.Client(), hbCreds{hbToken}).WithDownloadClient(target.Client())
 			_, err := hbDoRaw(c, 1<<20)
 			var ge *GitHubError
-			if err == nil || !asGH(err, &ge) || ge.Code != "download_unavailable" {
-				t.Fatalf("err=%v", err)
+			// Go's own client rejects an unparsable Location itself, before
+			// DoRaw sees it (network_error); every other case is refused by
+			// DoRaw. Either way it fails closed without contacting the host.
+			want := "download_unavailable"
+			if name == "bad url" {
+				want = "network_error"
+			}
+			if err == nil || !asGH(err, &ge) || ge.Code != want {
+				t.Fatalf("err=%v want %s", err, want)
 			}
 			if dl.n() != 0 {
 				t.Fatalf("download host was contacted")

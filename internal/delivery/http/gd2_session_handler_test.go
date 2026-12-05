@@ -218,7 +218,9 @@ func TestHBSayTextValidation(t *testing.T) {
 	t.Run("invalid utf-8", func(t *testing.T) {
 		helper := &hbHelper{}
 		e, leases := hbServer(helper)
-		body := []byte(`{"lease_token":"` + hbLease + `","text":"ab\xff\xfecd"}`)
+		// Real invalid bytes (interpreted string), not the text `\xff`, which
+		// would be a JSON escape error and prove nothing about UTF-8.
+		body := []byte(`{"lease_token":"` + hbLease + `","text":"ab` + "\xff\xfe" + `cd"}`)
 		rec := hbPost(e, hbSayPath("job-1"), body)
 		if rec.Code != 400 || helper.sayCalls != 0 || leases.calls != 0 {
 			t.Fatalf("status=%d say=%d lease=%d", rec.Code, helper.sayCalls, leases.calls)
