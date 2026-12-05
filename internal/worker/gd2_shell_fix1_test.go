@@ -407,3 +407,73 @@ func TestFix1_R5_PerSessionCachesAndCloseCleanup(t *testing.T) {
 		t.Errorf("R5 close removed the other session's cache: %v", err)
 	}
 }
+
+// N1: closing a session removes a module cache made of read-only trees
+// (0555 dirs, 0444 files), like Go's own.
+func TestFix1_N1_CloseRemovesReadOnlyModuleCache(t *testing.T) {
+	e := shellJobEnv(t, true)
+	e.ex.run = func(_ context.Context, _ int, r ExecRequest) (ExecResult, error) {
+		writeSessionChange(r, "c.txt")
+		return ExecResult{SessionID: "s_1"}, nil
+	}
+	runPayload(t, e, 1, sessionRunPayload(t, "", ""))
+	mod, _ := sessionShellCacheDirs(e.w.Cfg.StateDir, testSessionKey)
+	deep := filepath.Join(mod, "cache", "download", "example.com", "m@v1.0.0")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deep, "go.mod"), []byte("module m\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{deep, filepath.Dir(deep), filepath.Join(mod, "cache", "download", "example.com"), filepath.Join(mod, "cache", "download"), filepath.Join(mod, "cache"), mod} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := filepath.Join(e.w.Cfg.StateDir, "shell-cache", testSessionKey)
+	t.Cleanup(func() { _ = removeTree(key) }) // never leave a 0555 tree for TempDir cleanup
+	res := runPayload(t, e, 2, sessionPayload(t, sessionModeClose, testSessionKey, testSessionBranch, "", "", ""))
+	if res.Status != behavior.WorkerStatusSucceeded {
+		t.Fatalf("close: %+v", res)
+	}
+	if _, err := os.Lstat(key); !os.IsNotExist(err) {
+		t.Errorf("N1 read-only cache remains: %v", err)
+	}
+}
+
+// N1: removeTree never follows a symlink: the outside directory keeps its
+// mode and contents, and the link itself is removed.
+func TestFix1_N1_RemoveTreeDoesNotFollowSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outside, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(outside, 0o700) })
+	tree := filepath.Join(t.TempDir(), "tree")
+	if err := os.MkdirAll(filepath.Join(tree, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(tree, "sub", "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(tree, "sub"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeTree(tree); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
+		t.Errorf("tree remains: %v", err)
+	}
+	fi, err := os.Stat(outside)
+	if err != nil || fi.Mode().Perm() != 0o555 {
+		t.Errorf("outside dir mode %v, %v", fi, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(outside, "keep.txt")); err != nil || string(b) != "keep" {
+		t.Errorf("outside content %q, %v", b, err)
+	}
+}
