@@ -92,7 +92,7 @@ type ShellSpec struct {
 	ReadDirs  []string
 	DenyRead  []string
 	Domains   []string
-	Socket    string
+	Mailbox   string
 }
 
 // allWriteDirs is WriteDirs plus TempDir, without duplicates.
@@ -199,7 +199,7 @@ func absAll(in []string) []string {
 }
 
 // ShellEnv turns an executor environment into the environment of a shell
-// run (L5): no GH_CONFIG_DIR, SHELL=/bin/bash, TMPDIR and NEXUS_SOCK under
+// run (L5): no GH_CONFIG_DIR, SHELL=/bin/bash, TMPDIR and NEXUS_DIR under
 // the job's temp dir, and <temp>/bin first on PATH. nhPath is the nh
 // binary behind <temp>/bin/nexus; the caller links it, so it does not
 // change the environment.
@@ -210,7 +210,7 @@ func ShellEnv(env []string, s ShellSpec, nhPath string) []string {
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
 		switch k {
-		case "GH_CONFIG_DIR", "SHELL", "TMPDIR", "NEXUS_SOCK":
+		case "GH_CONFIG_DIR", "SHELL", "TMPDIR", "NEXUS_DIR":
 			continue
 		case "PATH":
 			oldPath = v
@@ -223,5 +223,5 @@ func ShellEnv(env []string, s ShellSpec, nhPath string) []string {
 	if oldPath != "" {
 		path = bin + string(os.PathListSeparator) + oldPath
 	}
-	return append(out, "SHELL=/bin/bash", "TMPDIR="+s.TempDir, "NEXUS_SOCK="+s.Socket, "PATH="+path)
+	return append(out, "SHELL=/bin/bash", "TMPDIR="+s.TempDir, "NEXUS_DIR="+s.Mailbox, "PATH="+path)
 }

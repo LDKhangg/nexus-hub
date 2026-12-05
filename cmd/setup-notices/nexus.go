@@ -1,22 +1,30 @@
 package main
 
 import (
-	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
-const nexusUsage = "usage: nexus ci | nexus task <ID or URL> | nexus say <text...>"
+const (
+	nexusUsage       = "usage: nexus ci | nexus task <ID or URL> | nexus say <text...>"
+	nexusReplyWait   = 60 * time.Second
+	nexusReplyPoll   = 100 * time.Millisecond
+	nexusMaxReplyLen = 16 << 10
+)
 
 // runNexusHelper is the `nexus` command a sandboxed Bash runs inside a
-// worker session: it sends one request over NEXUS_SOCK and prints the reply.
+// worker session: it drops one request file into NEXUS_DIR and prints the
+// reply file the worker writes back.
 func runNexusHelper(args []string, stdout, stderr io.Writer, lookup func(string) (string, bool)) int {
-	sock, ok := lookup("NEXUS_SOCK")
-	if !ok || sock == "" {
+	dir, ok := lookup("NEXUS_DIR")
+	if !ok || dir == "" {
 		fmt.Fprintln(stderr, "nexus: chỉ dùng được trong phiên worker")
 		return 2
 	}
@@ -32,30 +40,49 @@ func runNexusHelper(args []string, stdout, stderr io.Writer, lookup func(string)
 		fmt.Fprintln(stderr, nexusUsage)
 		return 2
 	}
-	conn, err := net.DialTimeout("unix", sock, 5*time.Second)
-	if err != nil {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
 		fmt.Fprintln(stderr, "nexus: không kết nối được worker")
 		return 1
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	id := hex.EncodeToString(b[:])
 	raw, _ := json.Marshal(map[string]string{"cmd": cmd, "arg": arg})
-	if _, err := conn.Write(append(raw, '\n')); err != nil {
+	req := filepath.Join(dir, "req-"+id+".json")
+	if err := os.WriteFile(req+".tmp", append(raw, '\n'), 0o600); err != nil {
 		fmt.Fprintln(stderr, "nexus: không kết nối được worker")
 		return 1
 	}
-	line, err := bufio.NewReaderSize(conn, 16<<10).ReadBytes('\n')
-	var reply struct {
-		OK   bool   `json:"ok"`
-		Text string `json:"text"`
-	}
-	if (err != nil && len(line) == 0) || json.Unmarshal(line, &reply) != nil {
+	if err := os.Rename(req+".tmp", req); err != nil {
+		_ = os.Remove(req + ".tmp")
 		fmt.Fprintln(stderr, "nexus: không kết nối được worker")
 		return 1
 	}
-	fmt.Fprintln(stdout, reply.Text)
-	if !reply.OK {
-		return 1
+	resp := filepath.Join(dir, "resp-"+id+".json")
+	deadline := time.Now().Add(nexusReplyWait)
+	for {
+		if f, err := os.Open(resp); err == nil {
+			data, _ := io.ReadAll(io.LimitReader(f, nexusMaxReplyLen))
+			_ = f.Close()
+			_ = os.Remove(resp)
+			var reply struct {
+				OK   bool   `json:"ok"`
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(data, &reply) != nil {
+				fmt.Fprintln(stderr, "nexus: không kết nối được worker")
+				return 1
+			}
+			fmt.Fprintln(stdout, reply.Text)
+			if !reply.OK {
+				return 1
+			}
+			return 0
+		}
+		if time.Now().After(deadline) {
+			_ = os.Remove(req)
+			fmt.Fprintln(stderr, "nexus: worker không trả lời")
+			return 1
+		}
+		time.Sleep(nexusReplyPoll)
 	}
-	return 0
 }

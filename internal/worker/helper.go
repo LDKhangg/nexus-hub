@@ -1,13 +1,12 @@
 package worker
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -15,12 +14,13 @@ import (
 	"unicode/utf8"
 )
 
-// Limits of the nexus helper socket.
+// Limits of the nexus helper mailbox.
 const (
 	helperMaxRequest = 8 << 10
 	helperMaxReply   = 4000
 	helperConnTime   = 10 * time.Second
 	helperMaxConns   = 4
+	helperPollEvery  = 200 * time.Millisecond
 )
 
 const (
@@ -47,90 +47,116 @@ type helperReply struct {
 	Text string `json:"text"`
 }
 
-// serveHelper listens on the unix socket sock (mode 0600) and answers one
-// JSON line per connection until stop is called or ctx ends. stop also
-// removes the socket file. Request and reply content is never logged.
-func serveHelper(ctx context.Context, sock string, h helperHandler) (stop func(), err error) {
-	_ = os.Remove(sock)
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
+var helperReqRE = regexp.MustCompile(`^req-([0-9a-f]{16})\.json$`)
+
+// serveMailbox polls dir (mode 0700) for req-<id>.json files and answers
+// each with resp-<id>.json until stop is called or ctx ends. stop waits for
+// in-flight handlers and removes dir. Request and reply content is never
+// logged.
+func serveMailbox(ctx context.Context, dir string, h helperHandler) (stop func(), err error) {
+	_ = os.RemoveAll(dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(sock, 0o600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(sock)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, helperMaxConns)
-	wg.Add(1)
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(done)
+		tick := time.NewTicker(helperPollEvery)
+		defer tick.Stop()
 		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
 			select {
-			case sem <- struct{}{}:
 			case <-ctx.Done():
-				_ = c.Close()
 				return
+			case <-tick.C:
 			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-				serveHelperConn(ctx, c, h)
-			}()
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				m := helperReqRE.FindStringSubmatch(e.Name())
+				if m == nil {
+					continue
+				}
+				select {
+				case sem <- struct{}{}:
+				default:
+					continue // retried on the next tick
+				}
+				// Claim the request before the next tick can see it again.
+				req := filepath.Join(dir, e.Name())
+				work := filepath.Join(dir, "req-"+m[1]+".work")
+				if info, err := os.Lstat(req); err != nil || !info.Mode().IsRegular() || os.Rename(req, work) != nil {
+					if err == nil {
+						_ = os.Remove(req) // not a regular file: drop it
+					}
+					<-sem
+					continue
+				}
+				wg.Add(1)
+				go func(id string) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					serveMailboxReq(ctx, dir, id, work, h)
+				}(m[1])
+			}
 		}
 	}()
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
 			cancel()
-			_ = ln.Close()
+			<-done
 			wg.Wait()
-			_ = os.Remove(sock)
+			_ = os.RemoveAll(dir)
 		})
 	}
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
 	return stop, nil
 }
 
-func serveHelperConn(ctx context.Context, c net.Conn, h helperHandler) {
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(helperConnTime))
-	cctx, cancel := context.WithTimeout(ctx, helperConnTime)
-	defer cancel()
-	line, err := bufio.NewReaderSize(c, helperMaxRequest+1).ReadSlice('\n')
-	if errors.Is(err, bufio.ErrBufferFull) {
-		writeHelperReply(c, helperReply{Text: helperMsgBadReq})
-		return
-	}
-	if err != nil && !(errors.Is(err, io.EOF) && len(line) > 0) {
-		return
-	}
-	var req helperRequest
-	if json.Unmarshal(line, &req) != nil {
-		writeHelperReply(c, helperReply{Text: helperMsgBadReq})
-		return
-	}
-	text, ok := h.Handle(cctx, req.Cmd, req.Arg)
-	writeHelperReply(c, helperReply{OK: ok, Text: text})
-}
-
-func writeHelperReply(c net.Conn, r helperReply) {
-	r.Text = clipBytes(r.Text, helperMaxReply)
+func serveMailboxReq(ctx context.Context, dir, id, work string, h helperHandler) {
+	defer os.Remove(work)
+	reply := handleMailboxFile(ctx, work, h)
+	r := helperReply{OK: reply.OK, Text: clipBytes(reply.Text, helperMaxReply)}
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return
 	}
-	_, _ = c.Write(append(raw, '\n'))
+	tmp := filepath.Join(dir, "resp-"+id+".json.tmp")
+	if os.WriteFile(tmp, append(raw, '\n'), 0o600) != nil {
+		return
+	}
+	if os.Rename(tmp, filepath.Join(dir, "resp-"+id+".json")) != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+func handleMailboxFile(ctx context.Context, path string, h helperHandler) helperReply {
+	bad := helperReply{Text: helperMsgBadReq}
+	f, err := os.Open(path)
+	if err != nil {
+		return bad
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, helperMaxRequest+1))
+	if err != nil || len(data) > helperMaxRequest {
+		return bad
+	}
+	var req helperRequest
+	if json.Unmarshal(data, &req) != nil {
+		return bad
+	}
+	cctx, cancel := context.WithTimeout(ctx, helperConnTime)
+	defer cancel()
+	text, ok := h.Handle(cctx, req.Cmd, req.Arg)
+	return helperReply{OK: ok, Text: text}
 }
 
 // clipBytes cuts s to at most n bytes on a rune boundary.

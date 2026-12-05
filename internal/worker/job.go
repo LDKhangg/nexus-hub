@@ -827,8 +827,8 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.Work
 			env = ShellEnv(env, *spec, "")
 			helper := &jobHelper{hub: w.Hub, task: w.ClickUp, jobID: r.lease.JobID, logf: w.logf,
 				token: func() string { return r.lease.LeaseToken }}
-			if stop, err := serveHelper(ctx, spec.Socket, helper); err != nil {
-				w.logf("worker: helper off for job %s (listen failed)", r.lease.JobID)
+			if stop, err := serveMailbox(ctx, spec.Mailbox, helper); err != nil {
+				w.logf("worker: helper off for job %s (mailbox failed)", r.lease.JobID)
 			} else {
 				defer stop()
 			}
@@ -974,7 +974,7 @@ func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
 		read = append(read, filepath.Join(r.ws.Clone, ".git"))
 	}
 	return &ShellSpec{TempDir: tmp, WriteDirs: write, ReadDirs: read, DenyRead: dedupe(deny),
-		Domains: append([]string(nil), domains...), Socket: filepath.Join(tmp, "nexus.sock")}, cleanup, nil
+		Domains: append([]string(nil), domains...), Mailbox: filepath.Join(tmp, "nexus")}, cleanup, nil
 }
 
 // goCacheDirs returns `go env GOCACHE GOMODCACHE` (absolute paths only),
