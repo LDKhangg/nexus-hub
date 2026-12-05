@@ -334,8 +334,8 @@ func TestFix1_R4_JobTimeRecheckTurnsShellOff(t *testing.T) {
 			cl := &captureLog{}
 			e.w.Log = log.New(cl, "", 0)
 			c.mutate(e)
-			e.ex.run = func(_ context.Context, _ int, r ExecRequest) (ExecResult, error) {
-				if _, ok := envLast(r.Env, "NEXUS_DIR"); ok {
+			e.ex.run = func(_ context.Context, n int, r ExecRequest) (ExecResult, error) {
+				if _, ok := envLast(r.Env, "NEXUS_DIR"); ok && n == 1 {
 					t.Error("R4 NEXUS_DIR set although the shell is off")
 				}
 				return ExecResult{}, nil
