@@ -420,7 +420,9 @@ func (r *jobRun) execute(ctx context.Context) behavior.WorkerResult {
 			return r.result(behavior.WorkerStatusFailed, ReasonWorkspaceFailed, "The session worktree could not be removed.")
 		}
 		if sessionKeyRE.MatchString(spec.Session.Key) {
-			_ = os.RemoveAll(filepath.Join(w.Cfg.StateDir, "shell-cache", spec.Session.Key))
+			if err := removeTree(filepath.Join(w.Cfg.StateDir, "shell-cache", spec.Session.Key)); err != nil {
+				w.logf("worker: session cache not removed for job %s", r.lease.JobID)
+			}
 		}
 		res := r.result(behavior.WorkerStatusSucceeded, "", "Session worktree removed; the branch was kept.")
 		res.Branch = branch
@@ -1028,8 +1030,8 @@ func subscriptionLimitSummary(res ExecResult) string {
 // returned cleanup removes the temp dir and is always safe to call.
 func (r *jobRun) prepareShell(env []string) (*ShellSpec, func(), error) {
 	tmp := filepath.Join(r.j.Dir(), "tmp")
-	cleanup := func() { _ = os.RemoveAll(tmp) }
-	_ = os.RemoveAll(tmp) // a stale dir from an earlier attempt
+	cleanup := func() { _ = removeTree(tmp) }
+	_ = removeTree(tmp) // a stale dir from an earlier attempt
 	bin := filepath.Join(tmp, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		return nil, cleanup, err
