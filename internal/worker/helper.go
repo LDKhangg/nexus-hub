@@ -130,7 +130,13 @@ func serveMailboxReq(ctx context.Context, dir, id, work string, h helperHandler)
 		return
 	}
 	tmp := filepath.Join(dir, "resp-"+id+".json.tmp")
-	if os.WriteFile(tmp, append(raw, '\n'), 0o600) != nil {
+	f, err := createNew(tmp)
+	if err != nil {
+		return // exists (maybe a planted link): no reply
+	}
+	_, werr := f.Write(append(raw, '\n'))
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		_ = os.Remove(tmp)
 		return
 	}
 	if os.Rename(tmp, filepath.Join(dir, "resp-"+id+".json")) != nil {
@@ -140,11 +146,14 @@ func serveMailboxReq(ctx context.Context, dir, id, work string, h helperHandler)
 
 func handleMailboxFile(ctx context.Context, path string, h helperHandler) helperReply {
 	bad := helperReply{Text: helperMsgBadReq}
-	f, err := os.Open(path)
+	f, err := openNoFollow(path)
 	if err != nil {
 		return bad
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return bad
+	}
 	data, err := io.ReadAll(io.LimitReader(f, helperMaxRequest+1))
 	if err != nil || len(data) > helperMaxRequest {
 		return bad

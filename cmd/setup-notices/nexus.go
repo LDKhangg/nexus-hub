@@ -48,7 +48,14 @@ func runNexusHelper(args []string, stdout, stderr io.Writer, lookup func(string)
 	id := hex.EncodeToString(b[:])
 	raw, _ := json.Marshal(map[string]string{"cmd": cmd, "arg": arg})
 	req := filepath.Join(dir, "req-"+id+".json")
-	if err := os.WriteFile(req+".tmp", append(raw, '\n'), 0o600); err != nil {
+	f, err := createNew(req + ".tmp")
+	if err != nil {
+		fmt.Fprintln(stderr, "nexus: không kết nối được worker")
+		return 1
+	}
+	_, werr := f.Write(append(raw, '\n'))
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		_ = os.Remove(req + ".tmp")
 		fmt.Fprintln(stderr, "nexus: không kết nối được worker")
 		return 1
 	}
@@ -60,7 +67,7 @@ func runNexusHelper(args []string, stdout, stderr io.Writer, lookup func(string)
 	resp := filepath.Join(dir, "resp-"+id+".json")
 	deadline := time.Now().Add(nexusReplyWait)
 	for {
-		if f, err := os.Open(resp); err == nil {
+		if f, err := openNoFollow(resp); err == nil {
 			data, _ := io.ReadAll(io.LimitReader(f, nexusMaxReplyLen))
 			_ = f.Close()
 			_ = os.Remove(resp)
