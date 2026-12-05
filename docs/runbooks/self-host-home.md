@@ -1542,7 +1542,7 @@ shell.
 - **Allowed:** writing in the session worktree, a per-job temp dir and the Go
   caches; reading the session worktree and its clone's `.git`; network only to
   the allow list below.
-- **Denied:** reading `~/.claude`, `~/.ssh`, `~/.config`, `~/.gnupg`, `~/.aws`,
+- **Denied:** reading `~/.claude/.credentials.json`, `~/.claude.json`, `~/.ssh`, `~/.config`, `~/.gnupg`, `~/.aws`,
   the worker's config and state dirs, other clones and worktrees; any other
   network host; credentials; push (the worker pushes, never Claude).
 - **Network allow list:** worker config `claude.shell.allowed_domains` (at most
