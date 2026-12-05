@@ -52,6 +52,7 @@ type ExecResult struct {
 	OutputTokens      int64
 	RateLimit         *RateLimitSnapshot
 	SubscriptionLimit bool
+	SessionMissing    bool
 }
 
 // QuotaProber is an optional executor capability used while the worker is idle.
@@ -101,13 +102,67 @@ func (e *ClaudeExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, 
 		args = append(args, "--resume", req.Resume)
 	}
 	out := newClaudeStream(time.Now)
-	res, err := runExec(ctx, e.Runner, Cmd{Dir: req.Dir, Name: e.Bin, Args: args, Env: req.Env, Stdout: out, OnStart: req.OnStart}, req.Timeout)
+	missingOut := newFixedMatcher("No conversation found with session ID")
+	missingErr := newFixedMatcher("No conversation found with session ID")
+	res, err := runExec(ctx, e.Runner, Cmd{Dir: req.Dir, Name: e.Bin, Args: args, Env: req.Env,
+		Stdout: io.MultiWriter(out, missingOut), Stderr: missingErr, OnStart: req.OnStart}, req.Timeout)
+	res.SessionMissing = req.Resume != "" && (missingOut.Found() || missingErr.Found())
 	if err != nil {
 		return res, err
 	}
 	out.apply(&res)
+	res.SessionMissing = req.Resume != "" && (missingOut.Found() || missingErr.Found())
 	return res, nil
 }
+
+// fixedMatcher detects one fixed executor diagnostic without retaining or
+// exposing the executor output.
+type fixedMatcher struct {
+	needle []byte
+	tail   []byte
+	found  bool
+}
+
+func newFixedMatcher(needle string) *fixedMatcher {
+	return &fixedMatcher{needle: []byte(needle)}
+}
+
+func (m *fixedMatcher) Write(p []byte) (int, error) {
+	n := len(p)
+	if m.found || len(m.needle) == 0 {
+		return n, nil
+	}
+	if bytes.Contains(p, m.needle) {
+		m.found = true
+		m.tail = nil
+		return n, nil
+	}
+	keep := len(m.needle) - 1
+	prefix := p
+	if len(prefix) > keep {
+		prefix = prefix[:keep]
+	}
+	boundary := make([]byte, 0, len(m.tail)+len(prefix))
+	boundary = append(boundary, m.tail...)
+	boundary = append(boundary, prefix...)
+	if bytes.Contains(boundary, m.needle) {
+		m.found = true
+		m.tail = nil
+		return n, nil
+	}
+	if len(p) >= keep {
+		m.tail = append(m.tail[:0], p[len(p)-keep:]...)
+		return n, nil
+	}
+	m.tail = append(m.tail, p...)
+	if len(m.tail) > keep {
+		copy(m.tail, m.tail[len(m.tail)-keep:])
+		m.tail = m.tail[:keep]
+	}
+	return n, nil
+}
+
+func (m *fixedMatcher) Found() bool { return m.found }
 
 var sessionIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 

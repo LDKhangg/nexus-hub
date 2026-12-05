@@ -283,7 +283,7 @@ func (w *Worker) Clean(ctx context.Context, all bool) int {
 		if !st.Done || (!all && w.now().Sub(st.DoneAt) < retention) {
 			continue
 		}
-		if st.Workspace != nil && st.Workspace.Worktree != "" && !st.Cleaned {
+		if st.Workspace != nil && st.Workspace.Worktree != "" && !st.Cleaned && !w.Repos.isSessionWorktreePath(st.Workspace.Worktree) {
 			if _, err := os.Stat(st.Workspace.Worktree); err == nil {
 				if err := w.Repos.RemoveWorktree(ctx, st.Workspace.Clone, st.Workspace.Worktree); err != nil {
 					w.logf("worker: a finished worktree could not be removed")

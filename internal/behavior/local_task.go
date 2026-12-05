@@ -100,6 +100,8 @@ type LocalTaskRequest struct {
 	Repo          string
 	TaskRef       string
 	ClickUpTaskID string
+	SessionID     string
+	Mode          string
 }
 
 // TriggerKey is the idempotency key of the task: one execution per inbound
@@ -112,12 +114,16 @@ func (r LocalTaskRequest) TriggerKey() string {
 // becomes due shortly after the start so the owner's instruction row is
 // stored before the step reads it.
 func LocalTaskStartRequest(r LocalTaskRequest, versionID int64, correlationID string, now time.Time) workflow.StartRequest {
+	subject := ""
+	if r.ClickUpTaskID != "" {
+		subject = "clickup:task:" + r.ClickUpTaskID
+	}
 	return workflow.StartRequest{
 		WorkspaceID: r.WorkspaceID, VersionID: versionID, TriggerKey: r.TriggerKey(), CorrelationID: correlationID,
 		Definition: LocalTaskDefinition(),
 		References: workflow.References{
 			SourceKind: WorkflowSourceLocalTask, SourceID: fmt.Sprintf("%d:%d", r.ChatID, r.UpdateID),
-			Subject: "clickup:task:" + r.ClickUpTaskID, OperationKey: r.TriggerKey(),
+			Subject: subject, OperationKey: r.TriggerKey(),
 		},
 		At: now.Add(localTaskStartDelay),
 	}
@@ -138,6 +144,8 @@ type LocalTaskRoute struct {
 	ProgressAttempt    int
 	WaitingNotice      string
 	InstructionVersion int64
+	SessionID          string
+	Mode               string
 }
 
 // LocalTaskStarter starts local tasks and lists the repositories the hub
@@ -161,6 +169,11 @@ type LocalTaskRoutes interface {
 	SetProgressMessage(ctx context.Context, workspaceID string, executionID, messageID int64, attempt int, threadID int64) error
 	SetWaitingNotice(ctx context.Context, workspaceID string, executionID int64, notice string) error
 	SetInstructionVersion(ctx context.Context, workspaceID string, executionID, version int64) error
+}
+
+type SessionLocalTaskRoutes interface {
+	SessionHistory(ctx context.Context, workspaceID, sessionID string) (string, error)
+	SessionContext(ctx context.Context, workspaceID, sessionID string) (WorkSession, error)
 }
 
 // LocalTaskJobs is what the step executor needs of the job store.
@@ -231,12 +244,24 @@ func (s *WorkerRunStep) Register(reg *workflow.Registry) error {
 // JobPayload). InstructionVersion is the highest instruction version it
 // contains; the worker ignores the key.
 type localJobPayload struct {
-	Repo               string `json:"repo"`
-	TaskID             string `json:"task_id"`
-	ClickUpTaskID      string `json:"clickup_task_id"`
-	Title              string `json:"title"`
-	Instruction        string `json:"instruction"`
-	InstructionVersion int64  `json:"instruction_version"`
+	Repo               string              `json:"repo"`
+	TaskID             string              `json:"task_id"`
+	ClickUpTaskID      string              `json:"clickup_task_id"`
+	Title              string              `json:"title"`
+	AcceptanceHint     string              `json:"acceptance_hint,omitempty"`
+	Instruction        string              `json:"instruction"`
+	InstructionVersion int64               `json:"instruction_version"`
+	Session            *SessionPayload     `json:"session,omitempty"`
+	Mode               string              `json:"mode,omitempty"`
+	CloseNotice        *SessionCloseNotice `json:"close_notice,omitempty"`
+}
+
+// SessionCloseNotice carries only routing identifiers for a failed close job.
+type SessionCloseNotice struct {
+	WorkspaceID   string `json:"workspace_id"`
+	IntegrationID string `json:"integration_id"`
+	ChatID        int64  `json:"chat_id"`
+	ThreadID      int64  `json:"thread_id"`
 }
 
 func localStepFail(code string, retryable bool) error {
@@ -291,8 +316,25 @@ func (s *WorkerRunStep) createJob(ctx context.Context, ws string, id int64, key 
 	if display == "" {
 		display = route.ClickUpTaskID
 	}
+	var session *SessionPayload
+	if route.SessionID != "" {
+		sessionRoutes, ok := s.Routes.(SessionLocalTaskRoutes)
+		if !ok {
+			return WorkerJob{}, localStepFail(CodeStorageUnavailable, true)
+		}
+		workSession, contextErr := sessionRoutes.SessionContext(ctx, ws, route.SessionID)
+		if contextErr != nil {
+			return WorkerJob{}, localStepFail(CodeStorageUnavailable, true)
+		}
+		history, historyErr := sessionRoutes.SessionHistory(ctx, ws, route.SessionID)
+		if historyErr != nil {
+			return WorkerJob{}, localStepFail(CodeStorageUnavailable, true)
+		}
+		session = &SessionPayload{Key: route.SessionID, Branch: workSession.Branch, Resume: workSession.ExecutorSessionID, History: history}
+	}
 	payload, err := json.Marshal(localJobPayload{
-		Repo: route.Repo, TaskID: display, ClickUpTaskID: route.ClickUpTaskID, Instruction: text, InstructionVersion: version,
+		Repo: route.Repo, TaskID: display, ClickUpTaskID: route.ClickUpTaskID, Instruction: text,
+		InstructionVersion: version, Session: session, Mode: route.Mode,
 	})
 	if err != nil {
 		return WorkerJob{}, localStepFail(CodeWorkflowReference, false)
@@ -301,7 +343,25 @@ func (s *WorkerRunStep) createJob(ctx context.Context, ws string, id int64, key 
 	if caps == nil {
 		caps = DefaultLocalTaskCapabilities
 	}
-	job, err := s.Jobs.CreateJob(ctx, ws, id, key, caps, payload)
+	var job WorkerJob
+	if session != nil {
+		caps = append(append([]string{}, caps...), CapabilitySession)
+		if creator, ok := s.Jobs.(SessionJobCreator); ok {
+			sessionRoutes, ok := s.Routes.(SessionLocalTaskRoutes)
+			if !ok {
+				return WorkerJob{}, localStepFail(CodeStorageUnavailable, true)
+			}
+			workSession, contextErr := sessionRoutes.SessionContext(ctx, ws, route.SessionID)
+			if contextErr != nil {
+				return WorkerJob{}, localStepFail(CodeStorageUnavailable, true)
+			}
+			job, err = creator.CreateSessionJob(ctx, ws, id, key, caps, payload, workSession.DeviceID)
+		} else {
+			err = ErrNotAvailable
+		}
+	} else {
+		job, err = s.Jobs.CreateJob(ctx, ws, id, key, caps, payload)
+	}
 	if err != nil {
 		if errors.Is(err, ErrInvalid) {
 			return WorkerJob{}, localStepFail(CodeWorkflowReference, false)

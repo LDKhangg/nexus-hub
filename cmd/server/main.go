@@ -170,6 +170,10 @@ func run() error {
 	if err != nil {
 		return errors.New("worker store startup failed")
 	}
+	sessionStore, err := storage.NewWorkSessionStore(pool)
+	if err != nil {
+		return errors.New("work session store startup failed")
+	}
 	thresholds := behavior.WorkerThresholds{
 		MinClaudeLeftPct: s.WorkerMinClaudeLeft, MinDiskFreeBytes: s.WorkerMinDiskFree, MaxRAMUsedPct: s.WorkerMaxRAMUsed,
 	}
@@ -228,19 +232,23 @@ func run() error {
 		workerNotifier = behavior.NewWorkerNotifier(behavior.WorkerNotifierDeps{
 			Routes: taskStore, Messenger: messenger, Topics: topics, Approvals: behaviors,
 			Devices: workerStore, Telemetry: workerStore, Profiles: behaviors, Thresholds: thresholds, Waker: taskStore,
-			ReportButtons: reports,
+			Sessions: taskStore, ReportButtons: reports,
 		})
 		step := &behavior.WorkerRunStep{Jobs: workerStore, Routes: taskStore, Instructions: ag.conversations, Queued: workerNotifier}
 		if err := step.Register(reg); err != nil {
 			return err
 		}
-		return registerOrchestratorSteps(&orchPorts, reg, pool, store, s, ag, behaviors, messenger, topics, workerStore, taskStore, integrations, redactor, clickUpDrafts, workerNotifier, policyGates)
+		return registerOrchestratorSteps(&orchPorts, reg, pool, store, s, ag, behaviors, messenger, topics, workerStore, taskStore, integrations, redactor, clickUpDrafts, workerNotifier, policyGates, sessionStore, workerStore)
 	})
 	if err != nil {
 		return err
 	}
 	reports.PlanRoutes, reports.Plans = orchPorts.Routes, orchPorts.Plans
 	workerStore.SetObserver(workerNotifier)
+	workSessions := &behavior.WorkSessions{
+		Store: sessionStore, Topics: messenger, Messenger: messenger, LocalTasks: taskStore,
+		Jobs: workerStore, Workflows: workflows.commands,
+	}
 	// The Telegram assistant keeps the owner's conversation in memory and
 	// uses the configured provider's tool-calling path. Workflow reads and
 	// commands share the durable runtime store; writes still require the
@@ -284,6 +292,7 @@ func run() error {
 		OrchestratedTasks: orchPorts.Tasks, OrchestratorPlans: orchPorts.Plans,
 		ClickUpDrafts: clickUpDrafts, ReportDrafts: clickUpDrafts, CommentLinks: topics,
 		ExecutionReports: reports, PolicyGates: policyGates,
+		WorkSessions: workSessions,
 	}, behavior.InboxSettings{
 		PollInterval: s.NoticePollInterval, RequestTimeout: s.NoticeRequestTimeout, CommandTopic: s.TelegramCommandTopic,
 		QuotaRefreshAfter: time.Duration(s.QuotaRefreshAfterSeconds) * time.Second, LLMDailyBudgetUSD: s.LLMDailyBudgetUSD,
@@ -303,7 +312,7 @@ func run() error {
 	}
 	notices.SetStatusObserver(lifecycle.StatusChanged)
 	topics.OnTaskTopicOpen(lifecycle.TopicReopened)
-	services := []serviceWorker{worker, ag.orchestrator, ag.actions, inbox, runs, engine, chatPoller, workflows, lifecycle, &behavior.WorkerSweeper{Store: workerStore}, workerNotifier, quotaFollowUp, &behavior.WorkerTaskSweeper{Store: taskStore}, clickUpDrafts, policyGates, alerts, retention}
+	services := []serviceWorker{worker, ag.orchestrator, ag.actions, inbox, runs, engine, chatPoller, workflows, lifecycle, &behavior.WorkerSweeper{Store: workerStore}, workerNotifier, quotaFollowUp, &behavior.WorkerTaskSweeper{Store: taskStore}, &behavior.WorkSessionSweeper{Store: sessionStore}, clickUpDrafts, policyGates, alerts, retention}
 	// Telegram updates arrive by webhook, or by long polling when the hub
 	// has no public URL (telegram_mode, see settings.TelegramPolling). Both
 	// paths end in the same handler.

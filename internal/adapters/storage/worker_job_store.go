@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,10 +19,11 @@ import (
 )
 
 var (
-	_ behavior.WorkerJobs        = (*WorkerStore)(nil)
-	_ behavior.WorkerLeases      = (*WorkerStore)(nil)
-	_ behavior.WorkerMaintenance = (*WorkerStore)(nil)
-	_ behavior.QuotaRequests     = (*WorkerStore)(nil)
+	_ behavior.WorkerJobs          = (*WorkerStore)(nil)
+	_ behavior.WorkerLeases        = (*WorkerStore)(nil)
+	_ behavior.WorkerFeatureLeases = (*WorkerStore)(nil)
+	_ behavior.WorkerMaintenance   = (*WorkerStore)(nil)
+	_ behavior.QuotaRequests       = (*WorkerStore)(nil)
 )
 
 const (
@@ -84,7 +86,7 @@ func mapWorkerJob(row sqlc.WorkerJob) behavior.WorkerJob {
 	job := behavior.WorkerJob{
 		ID: uuidString(row.ID), WorkspaceID: uuidString(row.WorkspaceID), ExecutionID: row.ExecutionID.Int64,
 		StepID: row.StepID, RequiredCapabilities: caps, State: row.State, DeviceID: uuidString(row.DeviceID),
-		Attempt: int(row.Attempt), Payload: json.RawMessage(row.Payload),
+		PinnedDeviceID: uuidString(row.PinnedDeviceID), Attempt: int(row.Attempt), Payload: json.RawMessage(row.Payload),
 		LeasedAt: tsPtr(row.LeasedAt), LeaseExpiresAt: tsPtr(row.LeaseExpiresAt), InterruptedAt: tsPtr(row.InterruptedAt),
 		CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time, FinishedAt: tsPtr(row.FinishedAt),
 	}
@@ -213,6 +215,72 @@ func clampLimit(limit int) int32 {
 // --- owner side ---
 
 func (s *WorkerStore) CreateJob(ctx context.Context, workspaceID string, executionID int64, stepID string, requiredCaps []string, payload json.RawMessage) (behavior.WorkerJob, error) {
+	return s.createJob(ctx, workspaceID, executionID, stepID, requiredCaps, payload, "")
+}
+
+func (s *WorkerStore) CreateSessionJob(ctx context.Context, workspaceID string, executionID int64, stepID string, requiredCaps []string, payload json.RawMessage, pinnedDeviceID string) (behavior.WorkerJob, error) {
+	return s.createJob(ctx, workspaceID, executionID, stepID, requiredCaps, payload, pinnedDeviceID)
+}
+
+// EnsureSessionCloseJob creates at most one unfinished close job per session.
+func (s *WorkerStore) EnsureSessionCloseJob(ctx context.Context, workspaceID string, executionID int64, stepID string, requiredCaps []string, payload json.RawMessage, pinnedDeviceID, sessionID string) (behavior.WorkerJob, bool, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil {
+		return behavior.WorkerJob{}, false, invalid("workspace_id")
+	}
+	_, err = parseDBID(sessionID)
+	if err != nil || len(stepID) > 128 || executionID < 0 {
+		return behavior.WorkerJob{}, false, invalid("session close job")
+	}
+	capJSON, err := validateWorkerCaps(requiredCaps)
+	if err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	var decoded any
+	if len(payload) == 0 || len(payload) > behavior.WorkerMaxPayloadBytes || json.Unmarshal(payload, &decoded) != nil {
+		return behavior.WorkerJob{}, false, invalid("payload")
+	}
+	if _, ok := decoded.(map[string]any); !ok || payloadHasSecretKey(decoded) {
+		return behavior.WorkerJob{}, false, invalid("payload")
+	}
+	var pinned pgtype.UUID
+	if pinnedDeviceID != "" {
+		pinned, err = parseDBID(pinnedDeviceID)
+		if err != nil {
+			return behavior.WorkerJob{}, false, invalid("pinned_device_id")
+		}
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	defer s.rollback(tx)
+	q := s.q.WithTx(tx)
+	if err := q.LockSessionCloseJob(ctx, sessionID); err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	exists, err := q.HasUnfinishedSessionCloseJob(ctx, sqlc.HasUnfinishedSessionCloseJobParams{WorkspaceID: ws, SessionID: sessionID})
+	if err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	if exists {
+		return behavior.WorkerJob{}, false, tx.Commit(ctx)
+	}
+	row, err := q.CreateWorkerJob(ctx, sqlc.CreateWorkerJobParams{WorkspaceID: ws, ExecutionID: optInt8(executionID), StepID: stepID, RequiredCapabilities: capJSON, Payload: payload, PinnedDeviceID: pinned})
+	if err != nil {
+		return behavior.WorkerJob{}, false, topicError(err)
+	}
+	if err := q.InsertWorkerEvent(ctx, workerEvent(ws, pgtype.UUID{}, row.ID, behavior.WorkerEventJobCreated, "")); err != nil {
+		return behavior.WorkerJob{}, false, topicError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return behavior.WorkerJob{}, false, err
+	}
+	s.signal()
+	return mapWorkerJob(row), true, nil
+}
+
+func (s *WorkerStore) createJob(ctx context.Context, workspaceID string, executionID int64, stepID string, requiredCaps []string, payload json.RawMessage, pinnedDeviceID string) (behavior.WorkerJob, error) {
 	ws, err := parseDBID(workspaceID)
 	if err != nil {
 		return behavior.WorkerJob{}, invalid("workspace_id")
@@ -243,9 +311,16 @@ func (s *WorkerStore) CreateJob(ctx context.Context, workspaceID string, executi
 	}
 	defer s.rollback(tx)
 	q := s.q.WithTx(tx)
+	var pinned pgtype.UUID
+	if pinnedDeviceID != "" {
+		pinned, err = parseDBID(pinnedDeviceID)
+		if err != nil {
+			return behavior.WorkerJob{}, invalid("pinned_device_id")
+		}
+	}
 	row, err := q.CreateWorkerJob(ctx, sqlc.CreateWorkerJobParams{
 		WorkspaceID: ws, ExecutionID: optInt8(executionID), StepID: stepID,
-		RequiredCapabilities: capJSON, Payload: payload,
+		RequiredCapabilities: capJSON, Payload: payload, PinnedDeviceID: pinned,
 	})
 	if err != nil {
 		return behavior.WorkerJob{}, topicError(err)
@@ -401,19 +476,26 @@ func (s *WorkerStore) refreshDevice(ctx context.Context, q *sqlc.Queries, dev pg
 
 // LeaseJob is LeasePoll for a poll that starts now.
 func (s *WorkerStore) LeaseJob(ctx context.Context, device behavior.WorkerDevice) (behavior.WorkerLease, bool, error) {
-	return s.LeasePoll(ctx, device, s.now())
+	return s.LeasePollFeatures(ctx, device, s.now(), nil)
 }
 
 // PollStart returns the store clock's now.
 func (s *WorkerStore) PollStart() time.Time { return s.now() }
 
 func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevice, pollStarted time.Time) (behavior.WorkerLease, bool, error) {
+	return s.LeasePollFeatures(ctx, device, pollStarted, nil)
+}
+
+// LeasePollFeatures gates jobs marked session.v1 on support advertised by the
+// running worker binary, independently of enrollment-time device capabilities.
+func (s *WorkerStore) LeasePollFeatures(ctx context.Context, device behavior.WorkerDevice, pollStarted time.Time, features []string) (behavior.WorkerLease, bool, error) {
 	ids, err := deviceIDs(device)
 	if err != nil {
 		return behavior.WorkerLease{}, false, err
 	}
 	now := s.now()
-	if lease, found, err := s.reissueLease(ctx, ids, now, pollStarted); err != nil || found {
+	sessionFeature := slices.Contains(features, behavior.CapabilitySession)
+	if lease, found, err := s.reissueLease(ctx, ids, now, pollStarted, sessionFeature); err != nil || found {
 		return lease, found, err
 	}
 	s.mu.Lock()
@@ -427,7 +509,10 @@ func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevic
 	} else if !isNoRows(err) {
 		return behavior.WorkerLease{}, false, err
 	}
-	capJSON, err := validateWorkerCaps(device.Capabilities)
+	deviceCaps := slices.DeleteFunc(slices.Clone(device.Capabilities), func(capability string) bool {
+		return capability == behavior.CapabilitySession
+	})
+	capJSON, err := validateWorkerCaps(deviceCaps)
 	if err != nil {
 		return behavior.WorkerLease{}, false, err
 	}
@@ -443,13 +528,35 @@ func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevic
 	q := s.q.WithTx(tx)
 	row, err := q.LeaseWorkerJob(ctx, sqlc.LeaseWorkerJobParams{
 		DeviceID: ids.dev, LeaseTokenHash: hashSecret(token), LeaseExpiresAt: ts(now.Add(behavior.WorkerLeaseDuration)),
-		Now: ts(now), WorkspaceID: ids.ws, Capabilities: capJSON,
+		Now: ts(now), WorkspaceID: ids.ws, Capabilities: capJSON, SessionFeature: sessionFeature,
 	})
 	if err != nil {
 		if isNoRows(err) || isUniqueViolation(err) {
 			return behavior.WorkerLease{}, false, nil
 		}
 		return behavior.WorkerLease{}, false, err
+	}
+	var sessionPayload struct {
+		Session *behavior.SessionPayload `json:"session"`
+	}
+	if json.Unmarshal(row.Payload, &sessionPayload) == nil && sessionPayload.Session != nil {
+		sessionID, parseErr := parseDBID(sessionPayload.Session.Key)
+		if parseErr != nil {
+			return behavior.WorkerLease{}, false, invalid("session_id")
+		}
+		if _, err := q.PinWorkSessionDevice(ctx, sqlc.PinWorkSessionDeviceParams{
+			DeviceID: ids.dev, WorkspaceID: ids.ws, ID: sessionID,
+		}); err != nil {
+			if isNoRows(err) {
+				return behavior.WorkerLease{}, false, nil
+			}
+			return behavior.WorkerLease{}, false, err
+		}
+		if err := q.PinWorkerJobDevice(ctx, sqlc.PinWorkerJobDeviceParams{
+			DeviceID: ids.dev, WorkspaceID: ids.ws, ID: row.ID,
+		}); err != nil {
+			return behavior.WorkerLease{}, false, err
+		}
 	}
 	if err := q.InsertWorkerEvent(ctx, workerEvent(ids.ws, ids.dev, row.ID, behavior.WorkerEventLeased, "")); err != nil {
 		return behavior.WorkerLease{}, false, err
@@ -471,7 +578,7 @@ func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevic
 // because the job is already assigned to this device. RUNNING and CANCELLING
 // jobs are never reissued, and a job is never handed to another device.
 // Only a poll that started after the lease was issued may reissue it (R-5).
-func (s *WorkerStore) reissueLease(ctx context.Context, ids workerDeviceIDs, now, pollStarted time.Time) (behavior.WorkerLease, bool, error) {
+func (s *WorkerStore) reissueLease(ctx context.Context, ids workerDeviceIDs, now, pollStarted time.Time, sessionFeature bool) (behavior.WorkerLease, bool, error) {
 	token, err := randomLeaseToken()
 	if err != nil {
 		return behavior.WorkerLease{}, false, errors.New("lease token generation failed")
@@ -484,7 +591,7 @@ func (s *WorkerStore) reissueLease(ctx context.Context, ids workerDeviceIDs, now
 	q := s.q.WithTx(tx)
 	row, err := q.ReissueWorkerLease(ctx, sqlc.ReissueWorkerLeaseParams{
 		LeaseTokenHash: hashSecret(token), LeaseExpiresAt: ts(now.Add(behavior.WorkerLeaseDuration)),
-		Now: ts(now), WorkspaceID: ids.ws, DeviceID: ids.dev, PollStartedAt: ts(pollStarted),
+		Now: ts(now), WorkspaceID: ids.ws, DeviceID: ids.dev, PollStartedAt: ts(pollStarted), SessionFeature: sessionFeature,
 	})
 	if err != nil {
 		if isNoRows(err) {
@@ -746,6 +853,22 @@ func (s *WorkerStore) ReportResult(ctx context.Context, device behavior.WorkerDe
 	})
 	if err != nil {
 		return behavior.WorkerJob{}, false, err
+	}
+	var sessionResult struct {
+		Mode    string                   `json:"mode"`
+		Session *behavior.SessionPayload `json:"session"`
+	}
+	if json.Unmarshal(h.row.Payload, &sessionResult) == nil && sessionResult.Session != nil {
+		sessionID, parseErr := parseDBID(sessionResult.Session.Key)
+		if parseErr != nil {
+			return behavior.WorkerJob{}, false, invalid("session_id")
+		}
+		if err := q.FinishWorkSessionJob(ctx, sqlc.FinishWorkSessionJobParams{
+			ExecutorSessionID: r.ExecutorSessionID, DeviceID: ids.dev,
+			Mode: sessionResult.Mode, JobState: state, WorkspaceID: ids.ws, ID: sessionID,
+		}); err != nil {
+			return behavior.WorkerJob{}, false, err
+		}
 	}
 	if h.resumed {
 		if err := q.InsertWorkerEvent(ctx, workerEvent(ids.ws, ids.dev, row.ID, behavior.WorkerEventResumed, "")); err != nil {

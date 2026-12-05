@@ -211,6 +211,10 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 	if err != nil {
 		return toolErr(errToolArgs)
 	}
+	size, err := args.str("size")
+	if err != nil || (size != "" && size != "small" && size != "medium" && size != "large") {
+		return toolErr(errToolArgs)
+	}
 	if !w.startTaskAvailable() {
 		return toolJSON(map[string]any{"status": planStatusNotAvailable})
 	}
@@ -261,31 +265,75 @@ func (w *InboxWorker) toolStartTask(ctx context.Context, tt *assistantToolTurn, 
 		strings.EqualFold(ref.ID, explicitTask)
 	repoOK := repo == "" || inTopic || strings.EqualFold(repo, explicitRepoName)
 	explicit := taskOK && repoOK
-	if !explicit {
-		tt.proposed[toolStartTaskName] = true
-		target := ref.ID
-		if target == "" {
-			target = repo
-		}
-		text := "Em hiểu: " + assistantStartRequestLine(request) + " — " + target
-		out := w.proposeAssistantAction(ctx, tt.u, tt.to, assistantStartWorkAction, assistantPayload{
-			Request: request, Task: ref.ID, Repo: repo,
-		}, text)
-		if out.code != "assistant_"+assistantStartWorkAction && out.code != "assistant_message_not_saved" {
+	if explicit {
+		conversation, err := w.ensureConversation(ctx, tt.to)
+		if err != nil || conversation.ID <= 0 {
 			return toolJSON(map[string]any{"status": planStatusFailed})
 		}
-		return toolJSON(map[string]any{"status": "proposed"})
-	}
-	conversation, err := w.ensureConversation(ctx, tt.to)
-	if err != nil || conversation.ID <= 0 {
-		return toolJSON(map[string]any{"status": planStatusFailed})
-	}
-	exec, status := w.startPlan(ctx, tt.u, ref, repo, request, conversation.ID)
-	if status != "" {
-		return toolJSON(map[string]any{"status": status})
+		var exec workflow.Execution
+		var status string
+		if (size == "small" || size == "medium") && repo != "" {
+			exec, status = w.startAssistantLocalTask(ctx, tt.u, ref, repo, request, conversation.ID)
+		} else {
+			exec, status = w.startPlan(ctx, tt.u, ref, repo, request, conversation.ID)
+		}
+		if status != "" {
+			return toolJSON(map[string]any{"status": status})
+		}
+		tt.proposed[toolStartTaskName] = true
+		return toolJSON(map[string]any{"status": "started", "workflow": workflow.FormatRef(exec.ID)})
 	}
 	tt.proposed[toolStartTaskName] = true
-	return toolJSON(map[string]any{"status": "started", "workflow": workflow.FormatRef(exec.ID)})
+	target := ref.ID
+	if target == "" {
+		target = repo
+	}
+	text := "Em hiểu: " + assistantStartRequestLine(request) + " — " + target
+	if (size == "small" || size == "medium") && repo != "" {
+		text += " (việc nhỏ, giao thẳng worker)"
+	}
+	out := w.proposeAssistantAction(ctx, tt.u, tt.to, assistantStartWorkAction, assistantPayload{
+		Request: request, Task: ref.ID, Repo: repo, Size: size,
+	}, text)
+	if out.code != "assistant_"+assistantStartWorkAction && out.code != "assistant_message_not_saved" {
+		return toolJSON(map[string]any{"status": planStatusFailed})
+	}
+	return toolJSON(map[string]any{"status": "proposed"})
+}
+
+func (w *InboxWorker) startAssistantLocalTask(ctx context.Context, u InboundUpdate, ref TaskRef, repo, request string, conversationID int64) (workflow.Execution, string) {
+	canonical := ""
+	if ref.ID != "" {
+		var err error
+		canonical, err = w.resolveTask(ctx, u.WorkspaceID, ref)
+		if err != nil {
+			return workflow.Execution{}, planStatusTaskUnreadable
+		}
+	}
+	exec, err := w.d.LocalTasks.StartLocalTask(ctx, LocalTaskRequest{
+		WorkspaceID: u.WorkspaceID, IntegrationID: u.IntegrationID, ChatID: u.ChatID, UpdateID: u.UpdateID,
+		Repo: repo, TaskRef: ref.ID, ClickUpTaskID: canonical,
+	})
+	if errors.Is(err, ErrNotAvailable) {
+		return workflow.Execution{}, planStatusNotAvailable
+	}
+	if err != nil {
+		return workflow.Execution{}, planStatusFailed
+	}
+	if _, err := w.d.Conversations.AppendInstruction(ctx, workflow.InstructionRequest{WorkspaceID: u.WorkspaceID,
+		ExecutionID: exec.ID, Text: request, ConversationID: conversationID, TelegramUpdateID: u.UpdateID}); err != nil {
+		if eng := w.workflowEngine(); eng != nil {
+			_, _ = eng.Cancel(ctx, workflow.Command{WorkspaceID: u.WorkspaceID, ExecutionID: exec.ID,
+				IdempotencyKey: fmt.Sprintf("telegram:task-abort:%s:%d", u.WorkspaceID, exec.ID)})
+		}
+		return workflow.Execution{}, planStatusFailed
+	}
+	_ = w.d.Conversations.BindWorkflow(ctx, u.WorkspaceID, conversationID, exec.ID, "task")
+	if u.MessageID > 0 {
+		_ = w.d.Conversations.BindResource(ctx, workflow.ResourceBinding{WorkspaceID: u.WorkspaceID, ExecutionID: exec.ID,
+			Kind: "telegram.message", ExternalID: workflow.TelegramMessageRef(u.IntegrationID, u.ChatID, u.MessageID)})
+	}
+	return exec, ""
 }
 
 // explicitTarget finds a ClickUp task reference or a registered repository

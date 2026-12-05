@@ -19,6 +19,7 @@ import (
 type pollRequest struct {
 	WaitSeconds *int                      `json:"wait_seconds"`
 	Telemetry   *behavior.WorkerTelemetry `json:"telemetry"`
+	Features    []string                  `json:"features"`
 }
 
 type pollResponse struct {
@@ -43,9 +44,15 @@ type heartbeatRequest struct {
 }
 
 // maxAckInstructionIDs bounds ack_instruction_ids in one heartbeat.
-const maxAckInstructionIDs = 64
+const (
+	maxAckInstructionIDs = 64
+	maxWorkerFeatures    = 16
+)
 
-var ackInstructionIDRE = regexp.MustCompile(`^v[1-9][0-9]{0,17}$`)
+var (
+	ackInstructionIDRE = regexp.MustCompile(`^v[1-9][0-9]{0,17}$`)
+	workerFeatureRE    = regexp.MustCompile(`^[a-z0-9.]{1,32}$`)
+)
 
 func validAckIDs(ids []string) bool {
 	if len(ids) > maxAckInstructionIDs {
@@ -53,6 +60,18 @@ func validAckIDs(ids []string) bool {
 	}
 	for _, id := range ids {
 		if !ackInstructionIDRE.MatchString(id) {
+			return false
+		}
+	}
+	return true
+}
+
+func validWorkerFeatures(features []string) bool {
+	if len(features) > maxWorkerFeatures {
+		return false
+	}
+	for _, feature := range features {
+		if !workerFeatureRE.MatchString(feature) {
 			return false
 		}
 	}
@@ -141,6 +160,9 @@ func (h *WorkerHandler) Poll(c echo.Context) error {
 	if req.Telemetry != nil && req.Telemetry.Validate() != nil {
 		return workerError(c, http.StatusBadRequest, "invalid telemetry")
 	}
+	if !validWorkerFeatures(req.Features) {
+		return workerError(c, http.StatusBadRequest, "invalid request")
+	}
 	ctx := c.Request().Context()
 	started := h.leases.PollStart() // fixed for every recheck of this poll (R-5)
 	h.recordTelemetry(ctx, device, req.Telemetry)
@@ -163,7 +185,16 @@ func (h *WorkerHandler) Poll(c echo.Context) error {
 				return c.NoContent(http.StatusNoContent)
 			}
 		}
-		lease, found, err := h.leases.LeasePoll(ctx, device, started)
+		var (
+			lease behavior.WorkerLease
+			found bool
+			err   error
+		)
+		if featureLeases, ok := h.leases.(behavior.WorkerFeatureLeases); ok {
+			lease, found, err = featureLeases.LeasePollFeatures(ctx, device, started, req.Features)
+		} else {
+			lease, found, err = h.leases.LeasePoll(ctx, device, started)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil

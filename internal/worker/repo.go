@@ -18,6 +18,7 @@ import (
 const (
 	gitTimeout      = 10 * time.Minute
 	worktreesSubdir = ".nexus-worktrees"
+	sessionsSubdir  = "sessions"
 	branchPrefix    = "nexus/"
 )
 
@@ -102,9 +103,11 @@ func (r *Repos) checkGitLink(dir string) error {
 		return nil
 	}
 	sep := string(filepath.Separator)
-	root := filepath.Join(r.ReposDir, worktreesSubdir) + sep
 	clean := filepath.Clean(dir)
-	if !strings.HasPrefix(clean, root) {
+	root := filepath.Join(r.ReposDir, worktreesSubdir) + sep
+	if strings.HasPrefix(clean, filepath.Join(r.ReposDir, sessionsSubdir)+sep) {
+		root = filepath.Join(r.ReposDir, sessionsSubdir) + sep
+	} else if !strings.HasPrefix(clean, root) {
 		return nil // not inside a job worktree
 	}
 	first, _, _ := strings.Cut(strings.TrimPrefix(clean, root), sep)
@@ -159,6 +162,16 @@ func (r *Repos) ClonePath(repo string) string {
 // (jobIDRE) never becomes a path element: it maps to "x-<hash>" (D-B-3).
 func (r *Repos) WorktreePath(jobID string) string {
 	return filepath.Join(r.ReposDir, worktreesSubdir, safeJobName(jobID))
+}
+
+// SessionWorktreePath is the stable worktree of one work session.
+func (r *Repos) SessionWorktreePath(key string) string {
+	return filepath.Join(r.ReposDir, sessionsSubdir, key)
+}
+
+func (r *Repos) isSessionWorktreePath(path string) bool {
+	root := filepath.Join(r.ReposDir, sessionsSubdir) + string(filepath.Separator)
+	return strings.HasPrefix(filepath.Clean(path), root)
 }
 
 func safeJobName(jobID string) string {
@@ -291,6 +304,51 @@ func (r *Repos) PrepareWorktree(ctx context.Context, clone, jobID, branch, defau
 		return "", "", errWorkspace
 	}
 	return wt, base, nil
+}
+
+// PrepareSessionWorktree creates or reuses a stable session worktree. A new
+// worktree starts from the existing local session branch, or origin/default.
+func (r *Repos) PrepareSessionWorktree(ctx context.Context, clone, key, branch, defaultBranch string) (string, error) {
+	if !sessionKeyRE.MatchString(key) || !validJobBranch(branch) || !strings.HasPrefix(branch, "nexus/session-") {
+		return "", errWorkspace
+	}
+	wt := r.SessionWorktreePath(key)
+	if fi, err := os.Stat(filepath.Join(wt, ".git")); err == nil && !fi.IsDir() {
+		cur, err := r.git(ctx, wt, "rev-parse", "--abbrev-ref", "HEAD")
+		if err != nil || strings.TrimSpace(cur) != branch {
+			return "", errWorkspace
+		}
+	} else {
+		if err := os.MkdirAll(filepath.Dir(wt), 0o700); err != nil {
+			return "", errWorkspace
+		}
+		_, _ = r.git(ctx, clone, "worktree", "prune")
+		if _, err := r.git(ctx, clone, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+			if _, err = r.git(ctx, clone, "worktree", "add", "--quiet", wt, branch); err != nil {
+				return "", errWorkspace
+			}
+		} else if _, err = r.git(ctx, clone, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); err == nil {
+			if _, err = r.git(ctx, clone, "worktree", "add", "--quiet", "--track", "-b", branch, wt, "origin/"+branch); err != nil {
+				return "", errWorkspace
+			}
+		} else {
+			base, baseErr := r.git(ctx, clone, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+defaultBranch+"^{commit}")
+			base = strings.TrimSpace(base)
+			if baseErr != nil || !shaRE.MatchString(base) {
+				return "", errWorkspace
+			}
+			if _, err = r.git(ctx, clone, "worktree", "add", "--quiet", "--no-track", "-b", branch, wt, base); err != nil {
+				return "", errWorkspace
+			}
+		}
+	}
+	if err := r.excludePrivate(ctx, wt); err != nil {
+		return "", errWorkspace
+	}
+	if err := os.MkdirAll(filepath.Join(wt, privateDirName), 0o700); err != nil {
+		return "", errWorkspace
+	}
+	return wt, nil
 }
 
 // excludePrivate makes sure the private .nexus directory is NOT listed in
@@ -443,6 +501,21 @@ func (r *Repos) CreateDraftPR(ctx context.Context, wt, repo, branch, defaultBran
 	return u, nil
 }
 
+// ExistingPR returns the open PR URL for branch, or an empty string.
+func (r *Repos) ExistingPR(ctx context.Context, wt, repo, branch string) (string, error) {
+	exit, out, err := r.run(ctx, wt, r.GH, "pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "url", "--limit", "1")
+	if err != nil || exit != 0 {
+		return "", errors.New("gh pr list failed")
+	}
+	return prURLRE.FindString(out), nil
+}
+
+// CommitSubjects returns commit subjects on the branch since origin/default.
+func (r *Repos) CommitSubjects(ctx context.Context, wt, defaultBranch string) (string, error) {
+	out, err := r.git(ctx, wt, "log", "--format=%s", "refs/remotes/origin/"+defaultBranch+"..HEAD")
+	return strings.TrimSpace(out), err
+}
+
 // RemoveWorktree removes a finished job's worktree (local branch kept;
 // it is on origin when pushed).
 func (r *Repos) RemoveWorktree(ctx context.Context, clone, wt string) error {
@@ -454,7 +527,8 @@ func (r *Repos) RemoveWorktree(ctx context.Context, clone, wt string) error {
 			}
 		}
 	}
-	if !strings.HasPrefix(filepath.Clean(wt), filepath.Join(r.ReposDir, worktreesSubdir)+string(filepath.Separator)) {
+	jobRoot := filepath.Join(r.ReposDir, worktreesSubdir) + string(filepath.Separator)
+	if !strings.HasPrefix(filepath.Clean(wt), jobRoot) && !r.isSessionWorktreePath(wt) {
 		return errors.New("refusing to remove a path outside the worktrees directory")
 	}
 	if err := os.RemoveAll(wt); err != nil {

@@ -320,11 +320,31 @@ func (a OrchestratorJobs) PrepareJob(ctx context.Context, route orchestrator.Rou
 	if a.Routes == nil || len(repo) < 3 {
 		return nil
 	}
-	return a.Routes.EnsureOrchestratedRoute(ctx, LocalTaskRoute{
+	localRoute := LocalTaskRoute{
 		WorkspaceID: route.WorkspaceID, ExecutionID: route.ExecutionID, IntegrationID: route.IntegrationID,
 		ChatID: route.ChatID, ThreadID: route.ThreadID, Repo: repo, TaskRef: route.TaskRef,
 		ClickUpTaskID: route.ClickUpTaskID, InstructionVersion: max(instructionVersion, 0),
-	})
+	}
+	if a.Sessions != nil {
+		session, err := a.Sessions.SessionForExecution(ctx, route.WorkspaceID, route.ExecutionID)
+		if err == nil {
+			if session.State != WorkSessionOpen {
+				return ErrSessionBusy
+			}
+			localRoute.SessionID, localRoute.Mode = session.ID, "run"
+		} else if !errors.Is(err, ErrNotFound) {
+			return err
+		} else if routes, ok := a.Routes.(orchestratorRouteFinder); ok {
+			existing, routeErr := routes.GetRoute(ctx, route.WorkspaceID, route.ExecutionID)
+			if routeErr == nil && existing.SessionID != "" {
+				return ErrSessionBusy
+			}
+			if routeErr != nil && !errors.Is(routeErr, ErrNotFound) {
+				return routeErr
+			}
+		}
+	}
+	return a.Routes.EnsureOrchestratedRoute(ctx, localRoute)
 }
 
 // --- ClickUp drafts lookup ---

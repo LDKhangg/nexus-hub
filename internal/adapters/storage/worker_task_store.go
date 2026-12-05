@@ -153,7 +153,8 @@ func (s *WorkerTaskStore) StartLocalTask(ctx context.Context, req behavior.Local
 	if err != nil {
 		return workflow.Execution{}, invalid("integration_id")
 	}
-	if !tenant.ValidRepo(req.Repo) || req.ClickUpTaskID == "" || len(req.ClickUpTaskID) > 64 || len(req.TaskRef) > 64 || req.ChatID == 0 {
+	if !tenant.ValidRepo(req.Repo) || len(req.ClickUpTaskID) > 64 || len(req.TaskRef) > 64 || req.ChatID == 0 ||
+		(req.Mode != "" && req.Mode != "run" && req.Mode != "publish" && req.Mode != "close") {
 		return workflow.Execution{}, invalid("local task")
 	}
 	correlation, err := uuid.NewRandom()
@@ -180,9 +181,20 @@ func (s *WorkerTaskStore) StartLocalTask(ctx context.Context, req behavior.Local
 	if err != nil {
 		return workflow.Execution{}, err
 	}
+	var sessionID pgtype.UUID
+	if req.SessionID != "" {
+		sessionID, err = parseDBID(req.SessionID)
+		if err != nil {
+			return workflow.Execution{}, invalid("session_id")
+		}
+	}
+	mode := req.Mode
+	if mode == "" {
+		mode = "run"
+	}
 	if err := q.InsertWorkerTaskRoute(ctx, sqlc.InsertWorkerTaskRouteParams{
 		WorkspaceID: ws, ExecutionID: exec.ID, IntegrationID: integration, ChatID: req.ChatID,
-		Repo: req.Repo, TaskRef: req.TaskRef, ClickupTaskID: req.ClickUpTaskID,
+		Repo: req.Repo, TaskRef: req.TaskRef, ClickupTaskID: req.ClickUpTaskID, SessionID: sessionID, Mode: mode,
 	}); err != nil {
 		return workflow.Execution{}, err
 	}
@@ -277,7 +289,44 @@ func mapWorkerTaskRoute(r sqlc.WorkerTaskRoute) behavior.LocalTaskRoute {
 		ChatID: r.ChatID, ThreadID: r.ThreadID, Repo: r.Repo, TaskRef: r.TaskRef, ClickUpTaskID: r.ClickupTaskID,
 		ProgressMessageID: r.ProgressMessageID, ProgressAttempt: int(r.ProgressJobAttempt),
 		WaitingNotice: r.WaitingNotice, InstructionVersion: r.InstructionVersion,
+		SessionID: uuidString(r.SessionID), Mode: r.Mode,
 	}
+}
+
+func (s *WorkerTaskStore) SessionHistory(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil {
+		return "", invalid("workspace_id")
+	}
+	id, err := parseDBID(sessionID)
+	if err != nil {
+		return "", invalid("session_id")
+	}
+	rows, err := s.q.ListWorkSessionHistory(ctx, sqlc.ListWorkSessionHistoryParams{WorkspaceID: ws, SessionID: id})
+	if err != nil {
+		return "", err
+	}
+	runes := []rune(strings.Join(rows, "\n"))
+	if len(runes) > 4000 {
+		runes = runes[len(runes)-4000:]
+	}
+	return string(runes), nil
+}
+
+func (s *WorkerTaskStore) SessionContext(ctx context.Context, workspaceID, sessionID string) (behavior.WorkSession, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil {
+		return behavior.WorkSession{}, invalid("workspace_id")
+	}
+	id, err := parseDBID(sessionID)
+	if err != nil {
+		return behavior.WorkSession{}, invalid("session_id")
+	}
+	row, err := s.q.GetWorkSession(ctx, sqlc.GetWorkSessionParams{WorkspaceID: ws, ID: id})
+	if err != nil {
+		return behavior.WorkSession{}, notFound(err)
+	}
+	return mapWorkSession(row), nil
 }
 
 // GetRoute returns the route of a local task; ErrNotFound for any other
@@ -370,9 +419,17 @@ func (s *WorkerTaskStore) EnsureOrchestratedRoute(ctx context.Context, route beh
 		len(route.TaskRef) > 64 || len(route.ClickUpTaskID) > 64 || route.InstructionVersion < 0 {
 		return invalid("orchestrated worker route")
 	}
+	var sessionID pgtype.UUID
+	if route.SessionID != "" {
+		sessionID, err = parseDBID(route.SessionID)
+		if err != nil {
+			return invalid("session_id")
+		}
+	}
 	return s.q.UpsertOrchestratedWorkerRoute(ctx, sqlc.UpsertOrchestratedWorkerRouteParams{
 		WorkspaceID: ws, ExecutionID: route.ExecutionID, IntegrationID: integration, ChatID: route.ChatID, ThreadID: route.ThreadID,
 		Repo: route.Repo, TaskRef: route.TaskRef, ClickupTaskID: route.ClickUpTaskID, InstructionVersion: route.InstructionVersion,
+		SessionID: sessionID, Mode: defaultStr(route.Mode, "run"),
 	})
 }
 

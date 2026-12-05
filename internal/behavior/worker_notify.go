@@ -37,6 +37,7 @@ type workerTopics interface {
 // Texts of the local task topic messages (owner-facing, Vietnamese).
 const (
 	msgWorkerWaitingOffline = "Đang chờ máy local online."
+	msgSessionDeviceOffline = "Máy giữ phiên này đang offline, em sẽ chạy khi máy online."
 	btnWorkerRetry          = "Thử lại"
 	btnWorkerCancel         = "Huỷ"
 	// workerButtonLifetime is how long Retry and Cancel stay valid.
@@ -46,6 +47,15 @@ const (
 	workerProgressGap = 3 * time.Second
 	workerNoticeQueue = 512
 )
+
+const (
+	msgSessionCloseFailed      = "Không dọn được worktree của phiên; gửi /done để thử lại."
+	msgSessionCloseInterrupted = "Dọn phiên bị gián đoạn; em sẽ làm tiếp khi máy giữ phiên online lại."
+)
+
+type workerSessionReader interface {
+	SessionContext(context.Context, string, string) (WorkSession, error)
+}
 
 // Waiting notice states kept on the route so a notice is sent once.
 const (
@@ -64,6 +74,7 @@ type WorkerNotifierDeps struct {
 	Profiles   ProfileStore
 	Thresholds WorkerThresholds
 	Waker      LocalTaskWaker
+	Sessions   workerSessionReader
 	// ReportButtons adds "📤 Đăng lên ClickUp" to the final report of a
 	// /task job on a ClickUp task. Nil: no button.
 	ReportButtons ExecutionReportButtons
@@ -110,7 +121,13 @@ func NewWorkerNotifier(d WorkerNotifierDeps) *WorkerNotifier {
 
 // WorkerJobChanged implements WorkerJobObserver. It never blocks.
 func (n *WorkerNotifier) WorkerJobChanged(_ context.Context, kind string, job WorkerJob) {
-	if n == nil || job.ExecutionID <= 0 {
+	if n == nil {
+		return
+	}
+	if job.ExecutionID <= 0 {
+		if n.isFailedSessionClose(kind, job) {
+			n.enqueue(workerNotice{kind: kind, job: job})
+		}
 		return
 	}
 	if kind == WorkerChangeProgress {
@@ -163,6 +180,10 @@ func (n *WorkerNotifier) handle(ctx context.Context, e workerNotice) {
 	hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	job := e.job
+	if job.ExecutionID <= 0 {
+		n.notifyFailedSessionClose(hctx, e.kind, job)
+		return
+	}
 	if e.kind == WorkerChangeProgress {
 		n.mu.Lock()
 		latest := n.progress[job.ID]
@@ -202,10 +223,63 @@ func (n *WorkerNotifier) handle(ctx context.Context, e workerNotice) {
 	}
 }
 
+func (n *WorkerNotifier) isFailedSessionClose(kind string, job WorkerJob) bool {
+	var p localJobPayload
+	if json.Unmarshal(job.Payload, &p) != nil || p.Mode != "close" || p.Session == nil || p.CloseNotice == nil {
+		return false
+	}
+	if kind == WorkerChangeInterrupted {
+		return true
+	}
+	return kind == WorkerChangeFinished && (job.State == WorkerJobFailed || job.State == WorkerJobNeedsInput)
+}
+
+func (n *WorkerNotifier) notifyFailedSessionClose(ctx context.Context, kind string, job WorkerJob) {
+	if !n.isFailedSessionClose(kind, job) || n.d.Messenger == nil {
+		return
+	}
+	var p localJobPayload
+	_ = json.Unmarshal(job.Payload, &p)
+	to := p.CloseNotice
+	text := msgSessionCloseFailed
+	if kind == WorkerChangeInterrupted {
+		text = msgSessionCloseInterrupted
+	} else if n.d.Sessions != nil {
+		session, err := n.d.Sessions.SessionContext(ctx, job.WorkspaceID, p.Session.Key)
+		if err == nil && session.State == WorkSessionClosed {
+			text = fmt.Sprintf("Phiên đã tự đóng; worktree trên máy giữ phiên có thể vẫn còn, branch vẫn giữ: %s.", session.Branch)
+		}
+	}
+	_, err := n.d.Messenger.SendMessage(ctx, ChatRef{WorkspaceID: to.WorkspaceID, IntegrationID: to.IntegrationID, ChatID: to.ChatID, ThreadID: to.ThreadID}, OutMessage{Text: text})
+	if err != nil {
+		log.Print("worker notifier: session close failure message not sent")
+	}
+}
+
 // --- messages ---
 
 func (n *WorkerNotifier) finished(ctx context.Context, route LocalTaskRoute, job WorkerJob) {
 	ref := workflow.FormatRef(job.ExecutionID)
+	if route.Mode == "publish" {
+		switch job.State {
+		case WorkerJobSucceeded:
+			branch, pr := route.Repo, ""
+			if job.Result != nil {
+				branch, pr = job.Result.Branch, job.Result.PRURL
+			}
+			n.say(ctx, route, fmt.Sprintf("Đã đẩy %s · PR nháp: %s", branch, pr), nil)
+		case WorkerJobFailed, WorkerJobNeedsInput, WorkerJobInterrupted:
+			n.say(ctx, route, workerFailureText(job.Result), nil)
+		case WorkerJobCancelled:
+			n.say(ctx, route, ref+": đã huỷ.", nil)
+		}
+		if (job.State == WorkerJobSucceeded || job.State == WorkerJobCancelled) && n.d.Waker != nil {
+			if err := n.d.Waker.WakeWorkerStep(ctx, job.WorkspaceID, job.ExecutionID, job.StepID); err != nil && !errors.Is(err, workflow.ErrNotEligible) {
+				log.Print("worker notifier: workflow step not woken; the reconciler retries")
+			}
+		}
+		return
+	}
 	switch job.State {
 	case WorkerJobSucceeded:
 		n.say(ctx, route, ref+": hoàn tất.\n"+workerResultText(job.Result), n.reportRow(ctx, route, job))
@@ -581,6 +655,9 @@ func (n *WorkerNotifier) waitingNotice(ctx context.Context, job WorkerJob) (stri
 	online := 0
 	var firstBlock *WorkerBlock
 	for _, d := range devices {
+		if job.PinnedDeviceID != "" && d.ID != job.PinnedDeviceID {
+			continue
+		}
 		state := d.DisplayState(now)
 		if state != "online" && state != "busy" || !coversCapabilities(d.Capabilities, job.RequiredCapabilities) {
 			continue
@@ -599,6 +676,9 @@ func (n *WorkerNotifier) waitingNotice(ctx context.Context, job WorkerJob) (stri
 		}
 	}
 	if online == 0 {
+		if job.PinnedDeviceID != "" {
+			return msgSessionDeviceOffline, workerNoticeOffline + ":" + job.ID
+		}
 		return msgWorkerWaitingOffline, workerNoticeOffline
 	}
 	return workerBlockText(firstBlock), workerNoticeBlocked

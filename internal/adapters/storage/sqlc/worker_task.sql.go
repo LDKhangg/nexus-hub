@@ -32,7 +32,7 @@ func (q *Queries) GetLastWorkerTaskRepo(ctx context.Context, arg GetLastWorkerTa
 }
 
 const getWorkerJobForStep = `-- name: GetWorkerJobForStep :one
-SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at FROM public.worker_jobs
+SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id FROM public.worker_jobs
 WHERE workspace_id = $1 AND execution_id = $2 AND step_id = $3
 ORDER BY created_at DESC, id
 LIMIT 1
@@ -68,12 +68,13 @@ func (q *Queries) GetWorkerJobForStep(ctx context.Context, arg GetWorkerJobForSt
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
 
 const getWorkerTaskRoute = `-- name: GetWorkerTaskRoute :one
-SELECT workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, progress_message_id, progress_job_attempt, waiting_notice, instruction_version, created_at FROM public.worker_task_routes
+SELECT workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, progress_message_id, progress_job_attempt, waiting_notice, instruction_version, created_at, session_id, mode FROM public.worker_task_routes
 WHERE workspace_id = $1 AND execution_id = $2
 `
 
@@ -99,15 +100,17 @@ func (q *Queries) GetWorkerTaskRoute(ctx context.Context, arg GetWorkerTaskRoute
 		&i.WaitingNotice,
 		&i.InstructionVersion,
 		&i.CreatedAt,
+		&i.SessionID,
+		&i.Mode,
 	)
 	return i, err
 }
 
 const insertWorkerTaskRoute = `-- name: InsertWorkerTaskRoute :exec
 
-INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id)
+INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, session_id, mode)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8)
+        $6, $7, $8, $9, $10)
 ON CONFLICT (workspace_id, execution_id) DO NOTHING
 `
 
@@ -120,6 +123,8 @@ type InsertWorkerTaskRouteParams struct {
 	Repo          string
 	TaskRef       string
 	ClickupTaskID string
+	SessionID     pgtype.UUID
+	Mode          string
 }
 
 // Local tasks (Phase 7a W-4): routes, retry, and the reconcile reads that
@@ -134,6 +139,8 @@ func (q *Queries) InsertWorkerTaskRoute(ctx context.Context, arg InsertWorkerTas
 		arg.Repo,
 		arg.TaskRef,
 		arg.ClickupTaskID,
+		arg.SessionID,
+		arg.Mode,
 	)
 	return err
 }
@@ -284,7 +291,7 @@ WHERE j.workspace_id = $2 AND j.id = $3 AND j.attempt = $4
         SELECT 1 FROM public.workflow_executions e
         WHERE e.workspace_id = j.workspace_id AND e.id = j.execution_id
           AND e.state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')))
-RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at
+RETURNING id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id
 `
 
 type RetryWorkerJobParams struct {
@@ -327,6 +334,7 @@ func (q *Queries) RetryWorkerJob(ctx context.Context, arg RetryWorkerJobParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.PinnedDeviceID,
 	)
 	return i, err
 }
@@ -393,12 +401,12 @@ func (q *Queries) SetWorkerTaskWaitingNotice(ctx context.Context, arg SetWorkerT
 }
 
 const upsertOrchestratedWorkerRoute = `-- name: UpsertOrchestratedWorkerRoute :exec
-INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, instruction_version)
+INSERT INTO public.worker_task_routes (workspace_id, execution_id, integration_id, chat_id, thread_id, repo, task_ref, clickup_task_id, instruction_version, session_id, mode)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9)
+        $6, $7, $8, $9, $10, $11)
 ON CONFLICT (workspace_id, execution_id) DO UPDATE
 SET repo = EXCLUDED.repo, progress_message_id = 0, progress_job_attempt = 0, waiting_notice = '',
-    instruction_version = EXCLUDED.instruction_version
+    instruction_version = EXCLUDED.instruction_version, session_id = EXCLUDED.session_id, mode = EXCLUDED.mode
 `
 
 type UpsertOrchestratedWorkerRouteParams struct {
@@ -411,6 +419,8 @@ type UpsertOrchestratedWorkerRouteParams struct {
 	TaskRef            string
 	ClickupTaskID      string
 	InstructionVersion int64
+	SessionID          pgtype.UUID
+	Mode               string
 }
 
 // The topic route of an orchestrated execution's worker job (Phase 10
@@ -428,6 +438,8 @@ func (q *Queries) UpsertOrchestratedWorkerRoute(ctx context.Context, arg UpsertO
 		arg.TaskRef,
 		arg.ClickupTaskID,
 		arg.InstructionVersion,
+		arg.SessionID,
+		arg.Mode,
 	)
 	return err
 }

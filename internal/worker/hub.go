@@ -167,7 +167,7 @@ func jobPath(jobID, op string) string {
 // Poll implements Hub.
 func (h *HTTPHub) Poll(ctx context.Context, wait time.Duration, t *behavior.WorkerTelemetry) (*Lease, error) {
 	secs := int(wait / time.Second)
-	body := map[string]any{"wait_seconds": secs}
+	body := map[string]any{"wait_seconds": secs, "features": []string{behavior.CapabilitySession}}
 	if t != nil {
 		body["telemetry"] = t
 	}

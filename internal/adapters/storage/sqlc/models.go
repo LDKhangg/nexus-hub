@@ -791,6 +791,23 @@ type UserProfile struct {
 	UpdatedAt    pgtype.Timestamptz
 }
 
+type WorkSession struct {
+	ID                 pgtype.UUID
+	WorkspaceID        pgtype.UUID
+	ChatID             int64
+	ThreadID           int64
+	Repo               string
+	Name               string
+	Branch             string
+	ExecutorSessionID  pgtype.Text
+	DeviceID           pgtype.UUID
+	State              string
+	CurrentExecutionID pgtype.Int8
+	CreatedAt          pgtype.Timestamptz
+	UpdatedAt          pgtype.Timestamptz
+	ClosedAt           pgtype.Timestamptz
+}
+
 // Enrolled local worker devices; only the SHA-256 hash of the device token is stored.
 type WorkerDevice struct {
 	ID           pgtype.UUID
@@ -848,6 +865,7 @@ type WorkerJob struct {
 	CreatedAt            pgtype.Timestamptz
 	UpdatedAt            pgtype.Timestamptz
 	FinishedAt           pgtype.Timestamptz
+	PinnedDeviceID       pgtype.UUID
 }
 
 type WorkerQuotaRequest struct {
@@ -877,6 +895,8 @@ type WorkerTaskRoute struct {
 	WaitingNotice      string
 	InstructionVersion int64
 	CreatedAt          pgtype.Timestamptz
+	SessionID          pgtype.UUID
+	Mode               string
 }
 
 // Latest bounded telemetry snapshot per worker device.

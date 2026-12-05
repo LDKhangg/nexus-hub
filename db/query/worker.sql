@@ -46,13 +46,31 @@ VALUES (sqlc.arg(workspace_id), sqlc.arg(device_id), sqlc.narg(job_id), sqlc.arg
 -- only; results are the structured contract.
 
 -- name: CreateWorkerJob :one
-INSERT INTO public.worker_jobs (workspace_id, execution_id, step_id, required_capabilities, payload)
-VALUES (sqlc.arg(workspace_id), sqlc.narg(execution_id), sqlc.arg(step_id), sqlc.arg(required_capabilities), sqlc.arg(payload))
+INSERT INTO public.worker_jobs (workspace_id, execution_id, step_id, required_capabilities, payload, pinned_device_id)
+VALUES (sqlc.arg(workspace_id), sqlc.narg(execution_id), sqlc.arg(step_id), sqlc.arg(required_capabilities), sqlc.arg(payload), sqlc.narg(pinned_device_id))
 RETURNING *;
+
+-- name: LockSessionCloseJob :exec
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(session_id)::text, 0));
+
+-- name: HasUnfinishedSessionCloseJob :one
+SELECT EXISTS (
+    SELECT 1 FROM public.worker_jobs
+    WHERE workspace_id = sqlc.arg(workspace_id)
+      AND payload->'session'->>'key' = sqlc.arg(session_id)::text
+      AND payload->>'mode' = 'close'
+      AND state IN ('WAITING_FOR_WORKER', 'LEASED', 'RUNNING', 'CANCELLING', 'INTERRUPTED')
+);
 
 -- name: GetWorkerJob :one
 SELECT * FROM public.worker_jobs
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
+
+-- name: PinWorkerJobDevice :exec
+UPDATE public.worker_jobs
+SET pinned_device_id = sqlc.arg(device_id), updated_at = now()
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
+  AND (pinned_device_id IS NULL OR pinned_device_id = sqlc.arg(device_id));
 
 -- name: LockWorkerJob :one
 SELECT * FROM public.worker_jobs
@@ -74,7 +92,9 @@ WITH candidate AS (
     SELECT c.id FROM public.worker_jobs c
     WHERE c.workspace_id = sqlc.arg(workspace_id)
       AND c.state = 'WAITING_FOR_WORKER'
-      AND c.required_capabilities <@ sqlc.arg(capabilities)::jsonb
+      AND (c.required_capabilities - 'session.v1') <@ sqlc.arg(capabilities)::jsonb
+      AND (NOT (c.required_capabilities ? 'session.v1') OR sqlc.arg(session_feature)::boolean)
+      AND (c.pinned_device_id IS NULL OR c.pinned_device_id = sqlc.arg(device_id))
       AND NOT EXISTS (
           SELECT 1 FROM public.worker_jobs a
           WHERE a.device_id = sqlc.arg(device_id) AND a.state IN ('LEASED', 'RUNNING', 'CANCELLING')
@@ -105,6 +125,7 @@ SET lease_token_hash = sqlc.arg(lease_token_hash), lease_expires_at = sqlc.arg(l
     leased_at = sqlc.arg(now), updated_at = sqlc.arg(now)
 WHERE workspace_id = sqlc.arg(workspace_id) AND device_id = sqlc.arg(device_id) AND state = 'LEASED'
   AND leased_at < sqlc.arg(poll_started_at)
+  AND (NOT (required_capabilities ? 'session.v1') OR sqlc.arg(session_feature)::boolean)
 RETURNING *;
 
 -- name: UpdateWorkerJobLease :one

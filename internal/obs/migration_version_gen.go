@@ -2,4 +2,4 @@
 
 package obs
 
-const ExpectedMigrationVersion int64 = 44
+const ExpectedMigrationVersion int64 = 45

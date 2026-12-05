@@ -728,7 +728,7 @@ func planFromRecords(tasks []PlanTaskRecord) Plan {
 	for _, t := range tasks {
 		p.Tasks = append(p.Tasks, PlanTask{
 			Key: t.Key, Title: t.Title, Capabilities: slices.Clone(t.Capabilities), DependsOn: slices.Clone(t.DependsOn),
-			Priority: t.Priority, Complexity: t.Complexity, Executor: t.Executor, Merge: cloneMerge(t.Merge),
+			Priority: t.Priority, Complexity: t.Complexity, AcceptanceHint: t.AcceptanceHint, Executor: t.Executor, Merge: cloneMerge(t.Merge),
 		})
 	}
 	if order, ok := topoOrder(p.Tasks); ok {
@@ -872,7 +872,7 @@ func (r *stepRun) storePlan(version int, p Plan, carried []PlanTaskRecord, u Usa
 		}
 		records = append(records, PlanTaskRecord{
 			Key: t.Key, Title: t.Title, Capabilities: slices.Clone(t.Capabilities), DependsOn: slices.Clone(t.DependsOn),
-			Priority: t.Priority, Complexity: t.Complexity, Executor: t.Executor, Merge: cloneMerge(t.Merge), State: state,
+			Priority: t.Priority, Complexity: t.Complexity, AcceptanceHint: t.AcceptanceHint, Executor: t.Executor, Merge: cloneMerge(t.Merge), State: state,
 		})
 	}
 	budget, _ := json.Marshal(p.Budget)
@@ -1252,6 +1252,7 @@ type workerJobPayload struct {
 	TaskID             string `json:"task_id"`
 	ClickUpTaskID      string `json:"clickup_task_id"`
 	Title              string `json:"title"`
+	AcceptanceHint     string `json:"acceptance_hint,omitempty"`
 	Instruction        string `json:"instruction"`
 	InstructionVersion int64  `json:"instruction_version"`
 }
@@ -1359,7 +1360,9 @@ func (r *stepRun) createJob(t PlanTaskRecord, repo string) (WorkerJob, error) {
 			version = max(version, in.Version)
 		}
 	}
-	parts = append(parts, fmt.Sprintf("Việc %s trong kế hoạch %s: %s", t.Key, workflow.FormatRef(r.id), t.Title))
+	if !r.directWorkerPlan(t) {
+		parts = append(parts, fmt.Sprintf("Việc %s trong kế hoạch %s: %s", t.Key, workflow.FormatRef(r.id), t.Title))
+	}
 	text := strings.Join(parts, "\n\n")
 	if len(text) > maxJobInstruction {
 		text = strings.ToValidUTF8(text[len(text)-maxJobInstruction:], "")
@@ -1373,7 +1376,7 @@ func (r *stepRun) createJob(t PlanTaskRecord, repo string) (WorkerJob, error) {
 	}
 	payload, err := json.Marshal(workerJobPayload{
 		Repo: repo, TaskID: display, ClickUpTaskID: r.route.ClickUpTaskID, Title: t.Title,
-		Instruction: text, InstructionVersion: version,
+		AcceptanceHint: t.AcceptanceHint, Instruction: text, InstructionVersion: version,
 	})
 	if err != nil {
 		return WorkerJob{}, &workflow.StepError{Code: ReasonStorageUnavailable}
@@ -1389,6 +1392,14 @@ func (r *stepRun) createJob(t PlanTaskRecord, repo string) (WorkerJob, error) {
 	}
 	log.Printf("orchestrator execution %d step %s: worker job created", r.id, r.key)
 	return job, nil
+}
+
+// directWorkerPlan identifies a small one-job plan. Its worker receives the
+// owner's request unchanged instead of a planner-written task instruction.
+func (r *stepRun) directWorkerPlan(t PlanTaskRecord) bool {
+	return len(r.tasks) == 1 && r.tasks[0].Key == t.Key &&
+		(t.Complexity == "xs" || t.Complexity == "s") &&
+		len(t.Capabilities) == 1 && t.Capabilities[0] == CapRepoWrite
 }
 
 // answeredRepo retries the repo resolution with the owner's answer as the

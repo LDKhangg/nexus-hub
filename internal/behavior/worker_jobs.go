@@ -158,14 +158,15 @@ func WorkerResultState(status string) (string, bool) {
 // WorkerResult is the structured result contract (REQ-7). Summary is shown
 // only to the owner and never logged.
 type WorkerResult struct {
-	Status       string      `json:"status"`
-	ReasonCode   string      `json:"reason_code"`
-	Summary      string      `json:"summary"`
-	Branch       string      `json:"branch"`
-	PRURL        string      `json:"pr_url"`
-	TestOutcome  string      `json:"test_outcome"`
-	ArtifactRefs []string    `json:"artifact_refs"`
-	Usage        WorkerUsage `json:"usage"`
+	Status            string      `json:"status"`
+	ReasonCode        string      `json:"reason_code"`
+	Summary           string      `json:"summary"`
+	Branch            string      `json:"branch"`
+	PRURL             string      `json:"pr_url"`
+	TestOutcome       string      `json:"test_outcome"`
+	ArtifactRefs      []string    `json:"artifact_refs"`
+	Usage             WorkerUsage `json:"usage"`
+	ExecutorSessionID string      `json:"executor_session_id"`
 }
 
 // WorkerUsage is the executor usage of one job.
@@ -209,6 +210,9 @@ func (r WorkerResult) Validate() error {
 	if !workerTestOutcomes[r.TestOutcome] {
 		return fmt.Errorf("%w: test_outcome", ErrInvalid)
 	}
+	if len(r.ExecutorSessionID) > 128 || (r.ExecutorSessionID != "" && !workerArtifactRE.MatchString(r.ExecutorSessionID)) {
+		return fmt.Errorf("%w: executor_session_id", ErrInvalid)
+	}
 	if len(r.ArtifactRefs) > workerMaxArtifacts {
 		return fmt.Errorf("%w: artifact_refs", ErrInvalid)
 	}
@@ -245,6 +249,7 @@ type WorkerJob struct {
 	RequiredCapabilities []string
 	State                string
 	DeviceID             string // "" until leased
+	PinnedDeviceID       string // "" when any capable device may lease
 	Attempt              int
 	Payload              json.RawMessage
 	Progress             *WorkerProgress
@@ -480,6 +485,12 @@ type WorkerLeases interface {
 	// the first result with duplicate=true.
 	ReportResult(ctx context.Context, device WorkerDevice, jobID, leaseToken, idempotencyKey string, r WorkerResult) (job WorkerJob, duplicate bool, err error)
 	RecordTelemetry(ctx context.Context, device WorkerDevice, t WorkerTelemetry) error
+}
+
+// WorkerFeatureLeases extends polling with features advertised by the worker
+// binary. Features are distinct from device capabilities recorded at enrollment.
+type WorkerFeatureLeases interface {
+	LeasePollFeatures(ctx context.Context, device WorkerDevice, pollStarted time.Time, features []string) (lease WorkerLease, ok bool, err error)
 }
 
 // Worker job change kinds passed to observers.
