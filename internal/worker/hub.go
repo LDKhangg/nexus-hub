@@ -238,3 +238,46 @@ func (h *HTTPHub) Result(ctx context.Context, jobID, leaseToken, idempotencyKey 
 func idempotencyKey(jobID string, attempt int) string {
 	return jobID + ":" + strconv.Itoa(attempt) + ":result"
 }
+
+var (
+	// ErrSayLimit: 429 on a say call, the job used its notes.
+	ErrSayLimit = errors.New("hub: say limit reached")
+	// ErrHelperConflict: 409 on a helper call, the lease is stale, the job
+	// finished or it is not a session job.
+	ErrHelperConflict = errors.New("hub: helper call conflict")
+)
+
+// SessionHelperHub is a Hub that also serves the nexus helper of a shell
+// run (CI state, notes in the session topic). HTTPHub implements it.
+type SessionHelperHub interface {
+	CI(ctx context.Context, jobID, leaseToken string) (string, error)
+	Say(ctx context.Context, jobID, leaseToken, text string) error
+}
+
+func helperErr(code int, err error) error {
+	switch code {
+	case http.StatusConflict:
+		return ErrHelperConflict
+	case http.StatusTooManyRequests:
+		return ErrSayLimit
+	}
+	return err
+}
+
+// CI implements SessionHelperHub.
+func (h *HTTPHub) CI(ctx context.Context, jobID, leaseToken string) (string, error) {
+	var out struct {
+		Text string `json:"text"`
+	}
+	code, err := h.do(ctx, jobPath(jobID, "ci"), map[string]any{"lease_token": leaseToken}, hubCallTimeout, &out)
+	if err != nil {
+		return "", helperErr(code, err)
+	}
+	return out.Text, nil
+}
+
+// Say implements SessionHelperHub.
+func (h *HTTPHub) Say(ctx context.Context, jobID, leaseToken, text string) error {
+	code, err := h.do(ctx, jobPath(jobID, "say"), map[string]any{"lease_token": leaseToken, "text": text}, hubCallTimeout, nil)
+	return helperErr(code, err)
+}

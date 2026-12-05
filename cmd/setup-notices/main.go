@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "nexus" {
+		os.Exit(runNexusHelper(os.Args[1:], os.Stdout, os.Stderr, os.LookupEnv))
+	}
 	logger := obs.Setup("info", os.Stderr)
 	obs.BridgeStdLog(logger)
 	if err := run(os.Args[1:], os.Stdout, os.LookupEnv); err != nil {

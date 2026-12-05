@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -826,6 +825,13 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.Work
 		} else {
 			shell = spec
 			env = ShellEnv(env, *spec, "")
+			helper := &jobHelper{hub: w.Hub, task: w.ClickUp, jobID: r.lease.JobID, logf: w.logf,
+				token: func() string { return r.lease.LeaseToken }}
+			if stop, err := serveHelper(ctx, spec.Socket, helper); err != nil {
+				w.logf("worker: helper off for job %s (listen failed)", r.lease.JobID)
+			} else {
+				defer stop()
+			}
 		}
 	}
 	followUp := false
@@ -931,6 +937,7 @@ func subscriptionLimitSummary(res ExecResult) string {
 func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
 	tmp := filepath.Join(r.j.Dir(), "tmp")
 	cleanup := func() { _ = os.RemoveAll(tmp) }
+	_ = os.RemoveAll(tmp) // a stale dir from an earlier attempt
 	bin := filepath.Join(tmp, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		return nil, cleanup, err
@@ -944,7 +951,7 @@ func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
 	}
 	w := r.w
 	write := []string{r.ws.Worktree, tmp}
-	for _, d := range goCacheDirs() {
+	for _, d := range r.goCacheDirs() {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, cleanup, err
 		}
@@ -970,15 +977,18 @@ func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
 		Domains: append([]string(nil), domains...), Socket: filepath.Join(tmp, "nexus.sock")}, cleanup, nil
 }
 
-// goCacheDirs returns `go env GOCACHE GOMODCACHE` (absolute paths only);
-// nothing when go is not installed.
-func goCacheDirs() []string {
-	out, err := exec.Command("go", "env", "GOCACHE", "GOMODCACHE").Output()
-	if err != nil {
+// goCacheDirs returns `go env GOCACHE GOMODCACHE` (absolute paths only),
+// run through the worker's Runner; nothing when go is not installed.
+func (r *jobRun) goCacheDirs() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var buf strings.Builder
+	exit, err := r.w.Runner.Run(ctx, Cmd{Dir: r.ws.Worktree, Name: "go", Args: []string{"env", "GOCACHE", "GOMODCACHE"}, Stdout: &buf})
+	if err != nil || exit != 0 {
 		return nil
 	}
 	var dirs []string
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
 		l = strings.TrimSpace(l)
 		if filepath.IsAbs(l) {
 			dirs = append(dirs, l)
