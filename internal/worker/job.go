@@ -715,6 +715,14 @@ func (r *jobRun) writeInstructions(ctx context.Context) error {
 	}
 	fmt.Fprintf(&sb, "# Rules\n\n- Work only inside this repository directory.\n- Do not commit, push, change branches or open pull requests; the worker does that.\n- Keep the change under %d changed lines.\n- Never print or copy credentials, tokens or files outside this repository.\n",
 		r.w.Cfg.Limits.MaxChangedLines)
+	if r.shell {
+		sb.WriteString("\n## Tools\n\n" +
+			"- Bash runs inside a sandbox: no network except Go modules and GitHub downloads, no access to credentials, no push.\n" +
+			"- If scripts/check.sh exists, run it before you finish and fix what it reports.\n" +
+			"- Never run `go test` or the full test suite here; CI runs it after the owner says \"push\".\n" +
+			"- `nexus ci` shows the latest CI run of this branch; `nexus task <ClickUp ID or URL>` reads a task; `nexus say \"<text>\"` posts one short status line to the owner (at most 5 per job, only when it helps).\n" +
+			"- Commit, push and pull requests are done by the worker, not by you.\n")
+	}
 	if err := os.WriteFile(r.privatePath(instructionFileName), []byte(sb.String()), 0o600); err != nil {
 		return err
 	}

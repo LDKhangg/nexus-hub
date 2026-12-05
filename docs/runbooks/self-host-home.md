@@ -1531,6 +1531,39 @@ says why. Unknown values never block. Restart the hub after changing them.
   opens a draft PR. It never merges, approves, force-pushes or pushes to the
   default branch. Your own account cannot approve its own PR.
 
+### Shell in session jobs (shell.v1)
+
+Session `run` jobs can give Claude a sandboxed `Bash` tool. It is on only when
+the worker passes a start check; otherwise sessions run as before, without
+shell.
+
+- **Prerequisites:** Linux, `bwrap` (bubblewrap), `socat`, and Claude Code
+  2.1.337 or newer.
+- **Allowed:** writing in the session worktree, a per-job temp dir and the Go
+  caches; reading the session worktree and its clone's `.git`; network only to
+  the allow list below.
+- **Denied:** reading `~/.claude`, `~/.ssh`, `~/.config`, `~/.gnupg`, `~/.aws`,
+  the worker's config and state dirs, other clones and worktrees; any other
+  network host; credentials; push (the worker pushes, never Claude).
+- **Network allow list:** worker config `claude.shell.allowed_domains` (at most
+  32 host names or `*.` wildcards). Default: `proxy.golang.org`,
+  `sum.golang.org`, `storage.googleapis.com`, `github.com`,
+  `codeload.github.com`, `objects.githubusercontent.com`,
+  `raw.githubusercontent.com`, `pkg.go.dev`.
+- **Log lines at worker start:** `worker: shell on`, or
+  `worker: shell off (<reason>)` with reason `os` (not Linux), `bwrap`,
+  `socat`, `executor` (Claude not found) or `claude_version` (too old).
+  `worker: shell off for job <id> (prepare failed)` means one job fell back to
+  no shell.
+- **Helper commands inside the job:** `nexus ci` (latest CI run of the
+  branch), `nexus task <ClickUp ID or URL>` (read a task), `nexus say "<text>"`
+  (one short status line to the topic, at most 5 per job). `nexus ci` shows
+  test names only if the GitHub App has the `Actions: read` permission.
+- **Check script:** the job instructions tell Claude to run `scripts/check.sh`
+  (build, vet, gofmt, docs, migrations, generate drift; never `go test`).
+- **After updating the hub:** rebuild `nh` on the PC and restart the worker, so
+  the worker and the `nexus` helper match the hub.
+
 ## Orchestrated tasks (Phase 7b)
 
 `/plan <request>` starts an AI-planned task: the hub classifies the request,
