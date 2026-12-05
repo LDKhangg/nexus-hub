@@ -17,8 +17,8 @@ import (
 // bwrap or socat runs; lookPath is stubbed and the executor is a fake.
 
 const (
-	fix1SecondKey    = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
-	fix1SecondBranch = "nexus/session-demo-b4c5d6"
+	fix1SecondSession = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+	fix1SecondBranch  = "nexus/session-demo-b4c5d6"
 )
 
 func fix1Outside(t *testing.T, name, content string) string {
@@ -379,8 +379,8 @@ func TestFix1_R5_PerSessionCachesAndCloseCleanup(t *testing.T) {
 		return ExecResult{SessionID: fmt.Sprintf("s_%d", n)}, nil
 	}
 	runPayload(t, e, 1, sessionRunPayload(t, "", ""))
-	runPayload(t, e, 2, sessionPayload(t, sessionModeRun, fix1SecondKey, fix1SecondBranch, "", "", "change the repository"))
-	s1, s2 := specs[sessionWorktree(e)], specs[e.w.Repos.SessionWorktreePath(fix1SecondKey)]
+	runPayload(t, e, 2, sessionPayload(t, sessionModeRun, fix1SecondSession, fix1SecondBranch, "", "", "change the repository"))
+	s1, s2 := specs[sessionWorktree(e)], specs[e.w.Repos.SessionWorktreePath(fix1SecondSession)]
 	if s1 == nil || s2 == nil {
 		t.Fatalf("specs %v", specs)
 	}
@@ -388,7 +388,7 @@ func TestFix1_R5_PerSessionCachesAndCloseCleanup(t *testing.T) {
 		t.Errorf("R5 sessions share caches: %s %s", s1.GoModCache, s2.GoModCache)
 	}
 	base := filepath.Join(e.w.Cfg.StateDir, "shell-cache")
-	k1, k2 := filepath.Join(base, testSessionKey), filepath.Join(base, fix1SecondKey)
+	k1, k2 := filepath.Join(base, testSessionKey), filepath.Join(base, fix1SecondSession)
 	if s1.GoModCache != filepath.Join(k1, "gomod") || s1.GoBuildCache != filepath.Join(k1, "gobuild") ||
 		s2.GoModCache != filepath.Join(k2, "gomod") || s2.GoBuildCache != filepath.Join(k2, "gobuild") {
 		t.Errorf("R5 cache paths %+v %+v", s1, s2)
