@@ -93,6 +93,9 @@ type ShellSpec struct {
 	DenyRead  []string
 	Domains   []string
 	Mailbox   string
+	// Worker-private Go caches of the run; empty keeps the inherited ones.
+	GoModCache   string
+	GoBuildCache string
 }
 
 // allWriteDirs is WriteDirs plus TempDir, without duplicates.
@@ -223,5 +226,22 @@ func ShellEnv(env []string, s ShellSpec, nhPath string) []string {
 	if oldPath != "" {
 		path = bin + string(os.PathListSeparator) + oldPath
 	}
-	return append(out, "SHELL=/bin/bash", "TMPDIR="+s.TempDir, "NEXUS_DIR="+s.Mailbox, "PATH="+path)
+	out = append(out, "SHELL=/bin/bash", "TMPDIR="+s.TempDir, "NEXUS_DIR="+s.Mailbox, "PATH="+path)
+	if s.GoModCache != "" && s.GoBuildCache != "" {
+		out = withGoCaches(out, s.GoModCache, s.GoBuildCache)
+	}
+	return out
+}
+
+// withGoCaches replaces GOMODCACHE and GOCACHE in env.
+func withGoCaches(env []string, mod, build string) []string {
+	out := make([]string, 0, len(env)+2)
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if k == "GOMODCACHE" || k == "GOCACHE" {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "GOMODCACHE="+mod, "GOCACHE="+build)
 }

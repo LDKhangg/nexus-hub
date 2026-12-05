@@ -14,9 +14,13 @@ import (
 
 const (
 	nexusUsage       = "usage: nexus ci | nexus task <ID or URL> | nexus say <text...>"
-	nexusReplyWait   = 60 * time.Second
-	nexusReplyPoll   = 100 * time.Millisecond
 	nexusMaxReplyLen = 16 << 10
+)
+
+// Package-level so tests can shorten them.
+var (
+	nexusReplyWait = 60 * time.Second
+	nexusPollEvery = 100 * time.Millisecond
 )
 
 // runNexusHelper is the `nexus` command a sandboxed Bash runs inside a
@@ -90,6 +94,6 @@ func runNexusHelper(args []string, stdout, stderr io.Writer, lookup func(string)
 			fmt.Fprintln(stderr, "nexus: worker không trả lời")
 			return 1
 		}
-		time.Sleep(nexusReplyPoll)
+		time.Sleep(nexusPollEvery)
 	}
 }

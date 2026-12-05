@@ -1537,10 +1537,14 @@ Session `run` jobs can give Claude a sandboxed `Bash` tool. It is on only when
 the worker passes a start check; otherwise sessions run as before, without
 shell.
 
+Shell runs use private Go caches under the worker state dir
+(`shell-cache/gomod`, `shell-cache/gobuild`), never your own `~/go` or
+`~/.cache/go-build`, so the first build downloads modules again.
+
 - **Prerequisites:** Linux, `bwrap` (bubblewrap), `socat`, and Claude Code
   2.1.337 or newer.
 - **Allowed:** writing in the session worktree, a per-job temp dir and the Go
-  caches; reading the session worktree and its clone's `.git`; network only to
+  caches (private ones, see below); reading the session worktree and its clone's `.git`; network only to
   the allow list below.
 - **Denied:** reading `~/.claude/.credentials.json`, `~/.claude.json`, `~/.ssh`, `~/.config`, `~/.gnupg`, `~/.aws`,
   the worker's config and state dirs, other clones and worktrees; any other

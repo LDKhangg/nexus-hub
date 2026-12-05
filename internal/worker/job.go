@@ -959,8 +959,9 @@ func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
 	}
 	w := r.w
 	write := []string{r.ws.Worktree, tmp}
-	for _, d := range r.goCacheDirs() {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+	modCache, buildCache := shellCacheDirs(w.Cfg.StateDir)
+	for _, d := range []string{modCache, buildCache} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, cleanup, err
 		}
 		write = append(write, d)
@@ -977,32 +978,19 @@ func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
 	if len(domains) == 0 {
 		domains = DefaultShellDomains
 	}
-	read := []string{r.ws.Worktree}
+	read := []string{r.ws.Worktree, modCache, buildCache}
 	if r.ws.Clone != "" {
 		read = append(read, filepath.Join(r.ws.Clone, ".git"))
 	}
 	return &ShellSpec{TempDir: tmp, WriteDirs: write, ReadDirs: read, DenyRead: dedupe(deny),
-		Domains: append([]string(nil), domains...), Mailbox: filepath.Join(tmp, "nexus")}, cleanup, nil
+		Domains: append([]string(nil), domains...), Mailbox: filepath.Join(tmp, "nexus"), GoModCache: modCache, GoBuildCache: buildCache}, cleanup, nil
 }
 
-// goCacheDirs returns `go env GOCACHE GOMODCACHE` (absolute paths only),
-// run through the worker's Runner; nothing when go is not installed.
-func (r *jobRun) goCacheDirs() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var buf strings.Builder
-	exit, err := r.w.Runner.Run(ctx, Cmd{Dir: r.ws.Worktree, Name: "go", Args: []string{"env", "GOCACHE", "GOMODCACHE"}, Stdout: &buf})
-	if err != nil || exit != 0 {
-		return nil
-	}
-	var dirs []string
-	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
-		l = strings.TrimSpace(l)
-		if filepath.IsAbs(l) {
-			dirs = append(dirs, l)
-		}
-	}
-	return dedupe(dirs)
+// shellCacheDirs are the worker-private Go caches of shell runs, so the
+// sandbox never writes (or trusts) the owner's own module and build caches.
+func shellCacheDirs(stateDir string) (mod, build string) {
+	base := filepath.Join(stateDir, "shell-cache")
+	return filepath.Join(base, "gomod"), filepath.Join(base, "gobuild")
 }
 
 // sandbox returns the job's empty HOME and gh config directories (under
@@ -1029,7 +1017,16 @@ func (r *jobRun) runTests(ctx context.Context, rc RepoConfig) (bool, behavior.Wo
 	}
 	tctx, cancel := context.WithTimeout(ctx, time.Duration(rc.TestTimeoutMinutes)*time.Minute)
 	defer cancel()
-	exit, err := r.w.Runner.Run(tctx, Cmd{Dir: r.ws.Worktree, Name: rc.TestCommand[0], Args: rc.TestCommand[1:], Env: TestEnv(os.Environ(), home, ghDir)})
+	env := TestEnv(os.Environ(), home, ghDir)
+	if r.shell {
+		mod, build := shellCacheDirs(r.w.Cfg.StateDir)
+		if err := os.MkdirAll(mod, 0o700); err == nil {
+			if err := os.MkdirAll(build, 0o700); err == nil {
+				env = withGoCaches(env, mod, build)
+			}
+		}
+	}
+	exit, err := r.w.Runner.Run(tctx, Cmd{Dir: r.ws.Worktree, Name: rc.TestCommand[0], Args: rc.TestCommand[1:], Env: env})
 	if res, ok := r.stopped(ctx); ok {
 		return false, res, false
 	}
