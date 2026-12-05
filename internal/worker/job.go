@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -152,7 +153,8 @@ type jobRun struct {
 	taken    map[string]bool              // ids taken by appendFollowUps, not yet journaled; never queued again
 	interval time.Duration
 	execDone bool
-	late     int // instructions that arrived after the executor finished
+	late     int  // instructions that arrived after the executor finished
+	shell    bool // this session run is sandbox-capable and still has its shell
 }
 
 func (w *Worker) handleLease(ctx context.Context, l *Lease) {
@@ -218,6 +220,10 @@ func (r *jobRun) run(ctx context.Context) {
 		<-hbDone
 	}
 	release()
+	if r.spec.Session != nil && r.spec.Mode == sessionModeRun {
+		on := r.shell
+		res.Shell = &on
+	}
 	res.Usage = r.usage
 	res.Usage.DurationSeconds = int64(w.now().Sub(r.start) / time.Second)
 	if res.Usage.DurationSeconds < 0 {
@@ -391,6 +397,7 @@ func (r *jobRun) execute(ctx context.Context) behavior.WorkerResult {
 		return r.result(behavior.WorkerStatusFailed, ReasonInvalidJob, "The job payload is not valid for this worker.")
 	}
 	r.spec = spec
+	r.shell = spec.Session != nil && spec.Mode == sessionModeRun && w.shell.OK
 	branch := BranchName(firstNonEmpty(spec.TaskID, spec.ClickUpTaskID), r.lease.JobID)
 	if spec.Session != nil {
 		branch = spec.Session.Branch
@@ -808,10 +815,23 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.Work
 	if _, err := r.appendFollowUps(); err != nil { // instructions that came with the first heartbeat
 		return "", session, r.result(behavior.WorkerStatusFailed, ReasonWorkspaceFailed, "The instruction file could not be updated."), false
 	}
+	env := ExecutorEnv(os.Environ(), ghDir)
+	var shell *ShellSpec
+	if r.shell {
+		spec, cleanup, err := r.prepareShell()
+		defer cleanup()
+		if err != nil {
+			r.shell = false
+			w.logf("worker: shell off for job %s (prepare failed)", r.lease.JobID)
+		} else {
+			shell = spec
+			env = ShellEnv(env, *spec, "")
+		}
+	}
 	followUp := false
 	for run := 0; run <= maxFollowUps; run++ {
 		res, err := w.Exec.Run(ctx, ExecRequest{Dir: r.ws.Worktree, MaxTurns: int(turnsLeft), Timeout: deadline.Sub(w.now()),
-			Resume: session, FollowUp: followUp, Env: ExecutorEnv(os.Environ(), ghDir)})
+			Resume: session, FollowUp: followUp, Env: env, Shell: shell})
 		r.usage.Turns += res.Turns
 		r.usage.InputTokens += res.InputTokens
 		r.usage.OutputTokens += res.OutputTokens
@@ -903,6 +923,68 @@ func subscriptionLimitSummary(res ExecResult) string {
 		return "Claude subscription limit reached: " + window + " window; reset time unknown."
 	}
 	return "Claude subscription limit reached: " + window + " window; reset " + reset.UTC().Format(time.RFC3339) + "."
+}
+
+// prepareShell builds the sandbox spec of a session run: the per-job temp
+// dir with bin/nexus, the Go cache dirs, and the deny and allow lists. The
+// returned cleanup removes the temp dir and is always safe to call.
+func (r *jobRun) prepareShell() (*ShellSpec, func(), error) {
+	tmp := filepath.Join(r.j.Dir(), "tmp")
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+	bin := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		return nil, cleanup, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, cleanup, err
+	}
+	if err := os.Symlink(exe, filepath.Join(bin, "nexus")); err != nil {
+		return nil, cleanup, err
+	}
+	w := r.w
+	write := []string{r.ws.Worktree, tmp}
+	for _, d := range goCacheDirs() {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, cleanup, err
+		}
+		write = append(write, d)
+	}
+	home, _ := os.UserHomeDir()
+	deny := []string{w.Cfg.StateDir, w.Cfg.ReposDir}
+	if w.Cfg.TokenFile != "" {
+		deny = append(deny, filepath.Dir(w.Cfg.TokenFile))
+	}
+	if home != "" {
+		deny = append(deny, filepath.Dir(DefaultConfigPath(home)))
+	}
+	domains := w.Cfg.Claude.Shell.AllowedDomains
+	if len(domains) == 0 {
+		domains = DefaultShellDomains
+	}
+	read := []string{r.ws.Worktree}
+	if r.ws.Clone != "" {
+		read = append(read, filepath.Join(r.ws.Clone, ".git"))
+	}
+	return &ShellSpec{TempDir: tmp, WriteDirs: write, ReadDirs: read, DenyRead: dedupe(deny),
+		Domains: append([]string(nil), domains...), Socket: filepath.Join(tmp, "nexus.sock")}, cleanup, nil
+}
+
+// goCacheDirs returns `go env GOCACHE GOMODCACHE` (absolute paths only);
+// nothing when go is not installed.
+func goCacheDirs() []string {
+	out, err := exec.Command("go", "env", "GOCACHE", "GOMODCACHE").Output()
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		l = strings.TrimSpace(l)
+		if filepath.IsAbs(l) {
+			dirs = append(dirs, l)
+		}
+	}
+	return dedupe(dirs)
 }
 
 // sandbox returns the job's empty HOME and gh config directories (under

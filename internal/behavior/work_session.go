@@ -17,6 +17,7 @@ import (
 
 const (
 	CapabilitySession  = "session.v1"
+	FeatureShell       = "shell.v1"
 	WorkSessionOpen    = "open"
 	WorkSessionClosing = "closing"
 	WorkSessionClosed  = "closed"

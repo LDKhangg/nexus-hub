@@ -80,6 +80,8 @@ type HTTPHub struct {
 	token        string
 	client       *http.Client
 	quotaRefresh atomic.Bool
+	// Shell adds feature shell.v1 to the poll. Set once before polling.
+	Shell bool
 }
 
 // NewHTTPHub returns a client for base (already validated). Redirects are
@@ -167,7 +169,11 @@ func jobPath(jobID, op string) string {
 // Poll implements Hub.
 func (h *HTTPHub) Poll(ctx context.Context, wait time.Duration, t *behavior.WorkerTelemetry) (*Lease, error) {
 	secs := int(wait / time.Second)
-	body := map[string]any{"wait_seconds": secs, "features": []string{behavior.CapabilitySession}}
+	features := []string{behavior.CapabilitySession}
+	if h.Shell {
+		features = append(features, behavior.FeatureShell)
+	}
+	body := map[string]any{"wait_seconds": secs, "features": features}
 	if t != nil {
 		body["telemetry"] = t
 	}
