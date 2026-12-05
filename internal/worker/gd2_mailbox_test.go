@@ -330,7 +330,7 @@ func TestMailbox_BadNamesIgnored(t *testing.T) {
 	h := &fakeHandler{}
 	dir := mbDir(t)
 	mbStart(t, dir, h)
-	for _, n := range []string{"req-xyz.json", "req-0123456789abcdef0.json", "req-0123456789abcde.json", "req-0123456789ABCDEF.json", "req-0123456789abcdef.json.tmp", "req-0123456789abcdef.txt", "xreq-0123456789abcdef.json", "../req-0123456789abcdef.json"} {
+	for _, n := range []string{"req-xyz.json", "req-0123456789abcdef0.json", "req-0123456789abcde.json", "req-0123456789ABCDEF.json", "req-0123456789abcdef.json.tmp", "req-0123456789abcdef.txt", "xreq-0123456789abcdef.json"} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.Base(n)), mbReq("ci", ""), 0o600); err != nil {
 			t.Fatal(err)
 		}

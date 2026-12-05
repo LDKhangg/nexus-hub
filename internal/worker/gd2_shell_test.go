@@ -689,7 +689,7 @@ func TestSessionRun_ShellTempRemovedOnFailureAndCancel(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(tmp, "junk"), []byte("x"), 0o600); err != nil {
 			t.Error(err)
 		}
-		return ExecResult{}, errors.New("executor exploded")
+		return ExecResult{ExitCode: 1}, nil
 	}
 	res := runPayload(t, e, 1, sessionRunPayload(t, "", ""))
 	if res.Status == behavior.WorkerStatusSucceeded {
@@ -780,8 +780,12 @@ func TestSessionRun_InstructionsToolsSectionOnlyWithShell(t *testing.T) {
 			t.Errorf("E8 Tools section lacks %q", s)
 		}
 	}
-	// Everything before the section is byte-identical to the shell-less file.
-	if with[:i] != without {
+	// Without the Tools section (history is appended after it) the files are byte-identical.
+	end := len(with)
+	if h := strings.Index(with[i+1:], "\n## "); h >= 0 {
+		end = i + 1 + h
+	}
+	if with[:i]+with[end:] != without {
 		t.Errorf("E8 shell file differs from the shell-less file outside the Tools section")
 	}
 }

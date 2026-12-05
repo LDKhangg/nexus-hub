@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -41,6 +42,7 @@ type seenReq struct {
 func respond(t *testing.T, dir string, reply func(id string, req seenReq) []byte) (seen func() []seenReq, stop func()) {
 	t.Helper()
 	done := make(chan struct{})
+	var once sync.Once
 	stopped := make(chan struct{})
 	var got []seenReq
 	var mu chan struct{} = make(chan struct{}, 1)
@@ -88,7 +90,7 @@ func respond(t *testing.T, dir string, reply func(id string, req seenReq) []byte
 			defer func() { mu <- struct{}{} }()
 			return append([]seenReq(nil), got...)
 		}, func() {
-			close(done)
+			once.Do(func() { close(done) })
 			<-stopped
 		}
 }
