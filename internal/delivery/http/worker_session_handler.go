@@ -87,8 +87,9 @@ func (h *WorkerHandler) Say(c echo.Context) error {
 	if err := decodeWorkerBody(c, &req); err != nil {
 		return workerBodyError(c, err)
 	}
+	// encoding/json turns invalid UTF-8 into U+FFFD, so reject that rune.
 	text := strings.TrimSpace(req.Text)
-	if req.LeaseToken == "" || !utf8.ValidString(text) || text == "" || utf8.RuneCountInString(text) > maxSayRunes {
+	if req.LeaseToken == "" || strings.ContainsRune(text, utf8.RuneError) || text == "" || utf8.RuneCountInString(text) > maxSayRunes {
 		return workerError(c, http.StatusBadRequest, "invalid request")
 	}
 	job, ok, err := h.sessionJob(c, req.LeaseToken)
