@@ -178,7 +178,7 @@ Revised 2026-12-05 (owner chose option A): the first draft wrapped the whole `cl
 - Unreadable from Bash (`sandbox.credentials.files` mode `deny` or `sandbox.filesystem.denyRead`): `~/.claude/.credentials.json`, `~/.claude.json`, `~/.ssh`, `~/.config` (including gh), `~/.gnupg`, `~/.aws`, `~/.local/state`, the worker's own config and state, and the other worktrees.
 - Environment: the worker's credential env (`ExecutorEnv` gh dir) is removed for runs with shell.
 - Network: allowed domains only, with `strictAllowlist: true`. Builder's default list (Lead's call): the Go module proxy and checksum DB, `github.com` and its download hosts (read-only use), and `pkg.go.dev`. The list is a worker config value. No credentials are inside, so a push from the sandbox fails. `git push`, `gh` and `git` remote-changing commands also stay in `--disallowedTools`.
-- The `nexus` helper's unix socket is the only unix socket allowed (no `allowAllUnixSockets`).
+- No unix socket is allowed from Bash (no `allowUnixSockets`, no `allowAllUnixSockets`). Lead check 2026-12-05: a path-scoped `allowUnixSockets` entry still gave `Operation not permitted` on Linux, and `allowAllUnixSockets` would also reach the systemd user bus and ssh-agent. The `nexus` helper therefore uses a file mailbox in the job temp dir.
 - The worker checks at start that it runs on Linux, that `bwrap` and `socat` are on PATH, and that `claude` is at least the shell minimum version; if any check fails, it does not report `shell.v1`. That `~/.claude/.credentials.json` is unreadable from Bash is proven in the live check, not at every start (a probe would spend quota).
 - Lead check on the PC, 2026-12-05, Claude Code 2.1.337 with these keys: `~/.claude/.credentials.json` and `~/.config/gh/hosts.yml` were "no such file" from Bash and from `python3`; a host off the allow list was refused (`deny network-outbound example.com:443`) and `proxy.golang.org` answered 200; a write to `~` succeeded inside but did not reach the real home; a temp dir outside the worktree needs `--add-dir` because `blockReadsOutsideWorkingDirectories` also applies to Bash. The owner's zsh aliases leaked into Bash (`ls` ran `eza`), so the executor runs with `SHELL=/bin/bash`.
 - Commit and push stay with the worker process outside the sandbox: the `run` mode commits, and `publish` pushes.
@@ -190,7 +190,7 @@ Toolkit, available to the executor inside the sandbox:
 - Repo scripts (nexus-hub, built in this phase):
   - `scripts/check.sh`: `go build ./...`, `go vet ./...`, `gofmt -l cmd internal`, `make docs-check`, `goose -dir db/migrations validate`, `make generate` drift.
   - Each line reports ok or fail, and the script exits non-zero on failure.
-- `nexus` helper CLI, put on PATH by the worker. It talks to the worker process over a unix socket in the session temp dir; the worker asks the hub with its lease, so no tokens are inside the sandbox.
+- `nexus` helper CLI, put on PATH by the worker. It talks to the worker process through a file mailbox in the session temp dir; the worker asks the hub with its lease, so no tokens are inside the sandbox.
   - `nexus ci`: the latest CI run of the session branch, with conclusion and failed test names (from `test.json`) and up to 40 lines of the first failure. The hub reads it with its GitHub read token.
   - `nexus task <ID or URL>`: a ClickUp task summary through the existing read tool rules.
   - `nexus say "<text>"`: posts a short message (≤ 500 runes) to the session topic, for example "đang chờ CI".
