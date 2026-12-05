@@ -1,6 +1,6 @@
 # GĐ2 P3 — Sized dispatch and work sessions (design)
 
-Date: 2026-12-02. Status: draft for owner approval (Q1, Q2 settled 2026-12-02). Stage plan: ROADMAP D8 (GĐ2 P3, renamed from "proactive worker").
+Date: 2026-12-02. Status: approved 2026-12-02; §6 shell revised 2026-12-05 (option A: sandbox Bash commands only, not the claude process). Stage plan: ROADMAP D8 (GĐ2 P3, renamed from "proactive worker").
 
 ## Intent
 
@@ -170,12 +170,17 @@ New payload fields, ignored by older workers. The hub only leases session jobs t
 
 ## 6. Shell sandbox and toolkit (owner: shell is a basic right)
 
-Shell: on Linux workers with `bwrap`, executor runs get `Bash` and run inside a bubblewrap sandbox. The worker process wraps the `claude` command.
-- Writable: the session worktree, a per-session temp directory, and the Go build and module caches. Everything else is read-only: system dirs and the toolchain.
-- Not mounted, so unreachable from Bash: `~/.ssh`, `~/.config` (including gh), `~/.gnupg`, `~/.aws`, `~/.local/state`, the worker's own config and state, the other worktrees and the clone's `.git/config` hooks area.
-- Mounted: `~/.claude` (the CLI's own session store). Without it `--resume` cannot work.
-- Environment: minimal (PATH, HOME, GOPATH, GOCACHE, GOFLAGS, LANG). The worker's credential env (`ExecutorEnv` gh dir) is removed for sandboxed runs.
-- Network on (`go mod download`, docs). No credentials are inside, so a push from the sandbox fails. `git push`, `gh` and `git` remote-changing commands also stay in `--disallowedTools`.
+Shell: on Linux workers with `bwrap` and `socat`, executor runs get `Bash`, and every Bash command runs inside a bubblewrap sandbox.
+
+Revised 2026-12-05 (owner chose option A): the first draft wrapped the whole `claude` process in bwrap and mounted `~/.claude` so `--resume` works. That mount exposes `~/.claude/.credentials.json`, the owner's Claude subscription token, to every Bash command. Now the `claude` process runs outside the sandbox as it does today (it keeps its credentials and its session store, so `--resume` is unchanged), and only its Bash commands are sandboxed. The mechanism is Claude Code's built-in Bash sandbox (bubblewrap on Linux), turned on through the `--settings` JSON the worker already passes:
+- `sandbox.enabled: true`, `sandbox.failIfUnavailable: true` (no silent unsandboxed fallback), `sandbox.allowUnsandboxedCommands: false` (Claude cannot retry a command outside the sandbox), no `excludedCommands`.
+- Writable: the session worktree (working directory), a per-session temp directory, and the Go build and module caches (`sandbox.filesystem.allowWrite`; Linux needs the paths to exist, so the worker creates them first). Everything else is read-only.
+- Unreadable from Bash (`sandbox.credentials.files` mode `deny` or `sandbox.filesystem.denyRead`): `~/.claude/.credentials.json`, `~/.claude.json`, `~/.ssh`, `~/.config` (including gh), `~/.gnupg`, `~/.aws`, `~/.local/state`, the worker's own config and state, and the other worktrees.
+- Environment: the worker's credential env (`ExecutorEnv` gh dir) is removed for runs with shell.
+- Network: allowed domains only, with `strictAllowlist: true`. Builder's default list (Lead's call): the Go module proxy and checksum DB, `github.com` and its download hosts (read-only use), and `pkg.go.dev`. The list is a worker config value. No credentials are inside, so a push from the sandbox fails. `git push`, `gh` and `git` remote-changing commands also stay in `--disallowedTools`.
+- The `nexus` helper's unix socket is the only unix socket allowed (no `allowAllUnixSockets`).
+- The worker checks at start that `claude` meets the version with these sandbox keys, and that a sandboxed probe command cannot read `~/.claude/.credentials.json`; if either fails, it does not report `shell.v1`.
+- The builder confirms the exact keys against the current Claude Code docs during planning.
 - Commit and push stay with the worker process outside the sandbox: the `run` mode commits, and `publish` pushes.
 - Limits: the existing job wall time and turns. A process-group kill on cancel.
 - On a device without `bwrap` (macOS, Windows, or Linux without it), the worker does not report capability `shell.v1`. Session jobs still run with file tools only, and the topic card says so once.
@@ -207,7 +212,7 @@ Toolkit, available to the executor inside the sandbox:
 
 This phase is large, so it is planned in two parts on the same design:
 - P3a: router size and dispatch, work sessions, worker session modes, `executor_session_id`, `/session`, `/done`, publish, and file tools plus `test_command`.
-- P3b: the bwrap shell sandbox, the toolkit (`scripts/check.sh`, the `nexus` CLI and its hub endpoints), and the `AGENTS.md` role.
+- P3b: the Bash sandbox (§6, revised 2026-12-05), the toolkit (`scripts/check.sh`, the `nexus` CLI and its hub endpoints), and the `AGENTS.md` role.
 P3a ships first, so sessions are usable as soon as possible; P3b follows right after.
 
 ## Left to the builder (plan)
