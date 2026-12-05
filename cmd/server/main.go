@@ -456,7 +456,9 @@ func runServices(ctx context.Context, e *echo.Echo, workers []serviceWorker, add
 		}
 	case <-workerDone:
 		stopped = 1
-		result = errors.New("worker stopped unexpectedly")
+		if ctx.Err() == nil {
+			result = errors.New("worker stopped unexpectedly")
+		}
 	}
 	started := time.Now()
 	deadline := started.Add(shutdownTimeout)
