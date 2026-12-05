@@ -21,7 +21,7 @@ const (
 // DefaultShellDomains is the network allow list of sandboxed Bash when
 // claude.shell.allowed_domains is empty.
 var DefaultShellDomains = []string{
-	"proxy.golang.org", "sum.golang.org", "storage.googleapis.com", "github.com",
+	"proxy.golang.org", "sum.golang.org",
 	"codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com", "pkg.go.dev",
 }
 
@@ -103,14 +103,16 @@ func (s *ShellSpec) allWriteDirs() []string {
 	return dedupe(append(append([]string{}, s.WriteDirs...), s.TempDir))
 }
 
-// homeDenyRead are the credential locations under the owner's home that
-// Bash must never read.
+// homeDenyRead are the locations under the owner's home that Bash must not
+// read: the whole home dir (allowRead re-opens only what the job needs, the
+// narrower path wins) plus the credential locations by name.
 func homeDenyRead(home string) []string {
 	if home == "" {
 		return nil
 	}
 	rel := []string{".claude/.credentials.json", ".claude.json", ".ssh", ".config", ".gnupg", ".aws", ".local/state", ".netrc", ".git-credentials"}
-	out := make([]string, 0, len(rel))
+	out := make([]string, 0, len(rel)+1)
+	out = append(out, home)
 	for _, r := range rel {
 		out = append(out, filepath.Join(home, filepath.FromSlash(r)))
 	}
@@ -244,4 +246,41 @@ func withGoCaches(env []string, mod, build string) []string {
 		out = append(out, kv)
 	}
 	return append(out, "GOMODCACHE="+mod, "GOCACHE="+build)
+}
+
+// shellPathReadDirs are the directories under home that stay readable for
+// Bash: every PATH directory below home (for example ~/.local/bin,
+// ~/go/bin) and the directory of the worker executable. A directory that is
+// home itself, or is or lies inside a credential location, is never opened.
+func shellPathReadDirs(home, pathEnv, exe string) []string {
+	if home == "" {
+		return nil
+	}
+	home = filepath.Clean(home)
+	banned := homeDenyRead(home)[1:]
+	banned = append(banned, filepath.Join(home, ".claude"))
+	ok := func(d string) bool {
+		d = filepath.Clean(d)
+		if !filepath.IsAbs(d) || !strings.HasPrefix(d, home+string(filepath.Separator)) {
+			return false
+		}
+		for _, b := range banned {
+			if d == b || strings.HasPrefix(d, b+string(filepath.Separator)) || strings.HasPrefix(b, d+string(filepath.Separator)) {
+				return false
+			}
+		}
+		return true
+	}
+	var out []string
+	for _, d := range filepath.SplitList(pathEnv) {
+		if d != "" && ok(d) {
+			out = append(out, filepath.Clean(d))
+		}
+	}
+	if exe != "" {
+		if d := filepath.Dir(exe); ok(d) {
+			out = append(out, d)
+		}
+	}
+	return dedupe(out)
 }

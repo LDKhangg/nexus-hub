@@ -30,6 +30,10 @@ const (
 	helperMsgHub       = "Không gọi được hub lúc này."
 	helperMsgBadReq    = "Lệnh không hợp lệ."
 	helperMsgTask      = "Không đọc được task ClickUp."
+	helperMsgCILimit   = "Đã kiểm tra CI quá nhiều lần cho việc này."
+
+	helperCICache = 30 * time.Second
+	helperCIMax   = 30
 )
 
 // helperHandler answers one helper command with the reply text.
@@ -188,6 +192,12 @@ type jobHelper struct {
 	jobID string
 	token func() string
 	logf  func(format string, args ...any)
+
+	mu      sync.Mutex
+	ciText  string
+	ciAt    time.Time
+	ciCalls int
+	nowFunc func() time.Time
 }
 
 var clickUpURLIDRE = regexp.MustCompile(`/t/(?:[0-9]+/)?([A-Za-z0-9_-]{1,64})/?$`)
@@ -234,10 +244,29 @@ func (j *jobHelper) handle(ctx context.Context, cmd, arg string) (string, bool) 
 		if !ok {
 			return helperMsgHub, false
 		}
+		now := time.Now()
+		if j.nowFunc != nil {
+			now = j.nowFunc()
+		}
+		j.mu.Lock()
+		if j.ciText != "" && now.Sub(j.ciAt) < helperCICache {
+			text := j.ciText
+			j.mu.Unlock()
+			return text, true
+		}
+		if j.ciCalls >= helperCIMax {
+			j.mu.Unlock()
+			return helperMsgCILimit, false
+		}
+		j.ciCalls++
+		j.mu.Unlock()
 		text, err := sh.CI(ctx, j.jobID, j.token())
 		if err != nil {
 			return helperMsgHub, false
 		}
+		j.mu.Lock()
+		j.ciText, j.ciAt = text, now
+		j.mu.Unlock()
 		return text, true
 	case "say":
 		sh, ok := j.hub.(SessionHelperHub)

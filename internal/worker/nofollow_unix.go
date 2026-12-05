@@ -16,3 +16,9 @@ func createNew(path string) (*os.File, error) {
 func openNoFollow(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 }
+
+// openNoFollowAppend opens an existing path for appending, never follows a
+// symlink and never blocks on a FIFO.
+func openNoFollowAppend(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
