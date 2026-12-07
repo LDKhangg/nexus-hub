@@ -82,6 +82,8 @@ type InboxDeps struct {
 	Links TopicLinks
 	// Workers backs /worker (enroll, list, revoke). Nil answers "not available".
 	Workers WorkerAdmin
+	// WorkerSettings backs /worker config|set|unset. Nil answers "not available".
+	WorkerSettings WorkerSettingsStore
 	// WorkerTelemetry adds telemetry to the /worker cards; nil shows "không rõ".
 	WorkerTelemetry WorkerTelemetryReader
 
@@ -747,7 +749,7 @@ func (w *InboxWorker) freeText(ctx context.Context, u InboundUpdate, to ChatRef,
 	return w.reply(ctx, to, text, code)
 }
 
-const usageWorker = "Cách dùng: /worker | /worker enroll | /worker list | /worker revoke <tên máy>"
+const usageWorker = "Cách dùng: /worker | /worker enroll | /worker list | /worker revoke <tên máy> | /worker config [máy] | /worker set <máy> <khóa> <giá trị> | /worker unset <máy> <khóa>"
 
 // workerCommand handles /worker enroll|list|revoke. Replies carry the one-time
 // code only on enroll; no token ever passes through chat.
@@ -796,6 +798,25 @@ func (w *InboxWorker) workerCommand(ctx context.Context, workspaceID, args, acto
 			return "", err
 		}
 		return "Đã thu hồi máy " + f[1] + ". Token cũ không còn dùng được.", nil
+	case sub == "config" && len(f) <= 2:
+		if w.d.WorkerSettings == nil {
+			return "", ErrNotAvailable
+		}
+		device := ""
+		if len(f) == 2 {
+			device = f[1]
+		}
+		return w.workerConfigCommand(ctx, workspaceID, device)
+	case sub == "set" && len(f) == 4:
+		if w.d.WorkerSettings == nil {
+			return "", ErrNotAvailable
+		}
+		return w.workerSetCommand(ctx, workspaceID, f[1], f[2], &f[3], actor)
+	case sub == "unset" && len(f) == 3:
+		if w.d.WorkerSettings == nil {
+			return "", ErrNotAvailable
+		}
+		return w.workerSetCommand(ctx, workspaceID, f[1], f[2], nil, actor)
 	}
 	return "", &UsageError{Usage: usageWorker}
 }

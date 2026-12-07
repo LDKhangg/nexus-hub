@@ -276,7 +276,7 @@ func run() error {
 		telegramHandler.WithReplyTasks(behavior.ReplyTasks{Conversations: ag.conversations, Links: topics})
 	}
 	inbox := behavior.NewInboxWorker(behavior.InboxDeps{
-		Workers: workerStore, WorkerTelemetry: workerStore, LocalTasks: taskStore, WorkerJobs: workerStore, WorkerNotifier: workerNotifier,
+		Workers: workerStore, WorkerSettings: workerStore, WorkerTelemetry: workerStore, LocalTasks: taskStore, WorkerJobs: workerStore, WorkerNotifier: workerNotifier,
 		Profiles: behaviors, QuotaUsage: ops.store, QuotaRequests: workerStore,
 		Inbox: behaviors, Approvals: behaviors, Defs: behaviors, Messenger: messenger,
 		Commands: commands, Undoer: engine, Callbacks: engine,

@@ -898,6 +898,11 @@ func (s *WorkerStore) ReportResult(ctx context.Context, device behavior.WorkerDe
 	if err := q.InsertWorkerEvent(ctx, workerEvent(ids.ws, ids.dev, row.ID, behavior.WorkerEventResultPrefix+r.Status, r.ReasonCode)); err != nil {
 		return behavior.WorkerJob{}, false, err
 	}
+	for _, code := range r.SettingsRejected {
+		if err := q.InsertWorkerEvent(ctx, workerEvent(ids.ws, ids.dev, row.ID, behavior.WorkerEventSettings, behavior.WorkerEventSettingsRejectedPrefix+code)); err != nil {
+			return behavior.WorkerJob{}, false, err
+		}
+	}
 	if err := s.refreshDevice(ctx, q, ids.dev, now); err != nil {
 		return behavior.WorkerJob{}, false, err
 	}

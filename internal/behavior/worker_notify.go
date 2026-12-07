@@ -267,6 +267,7 @@ func (n *WorkerNotifier) notifyFailedSessionClose(ctx context.Context, kind stri
 func (n *WorkerNotifier) finished(ctx context.Context, route LocalTaskRoute, job WorkerJob) {
 	ref := workflow.FormatRef(job.ExecutionID)
 	n.noteNoShell(ctx, route, job)
+	n.noteSettingsRejected(ctx, route, job)
 	if route.Mode == "publish" {
 		switch job.State {
 		case WorkerJobSucceeded:
@@ -857,4 +858,22 @@ func parseJobExecution(arg string) (int64, bool) {
 	}
 	id, err := strconv.ParseInt(arg, 10, 64)
 	return id, err == nil && id > 0
+}
+
+// noteSettingsRejected posts one line when the worker refused hub settings
+// for this job. It runs once per finished job.
+func (n *WorkerNotifier) noteSettingsRejected(ctx context.Context, route LocalTaskRoute, job WorkerJob) {
+	if job.Result == nil || len(job.Result.SettingsRejected) == 0 {
+		return
+	}
+	var keys []string
+	for _, code := range job.Result.SettingsRejected {
+		if dotted, ok := WorkerSettingDotted(code); ok {
+			keys = append(keys, dotted)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	n.say(ctx, route, "⚠️ Worker bỏ qua cài đặt từ hub: "+strings.Join(keys, ", ")+" (dùng worker.yaml).", nil)
 }

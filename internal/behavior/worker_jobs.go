@@ -75,6 +75,9 @@ const (
 	WorkerEventRejected        = "rejected"
 	WorkerEventOffline         = "offline"
 	WorkerEventRetried         = "retried"
+	WorkerEventSettings        = "settings"
+	// WorkerEventSettingsRejectedPrefix + key code is the reason of a settings event.
+	WorkerEventSettingsRejectedPrefix = "settings_rejected_"
 )
 
 // Reason codes of rejected worker requests.
