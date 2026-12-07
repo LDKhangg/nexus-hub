@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/LDKhangg/nexus-hub/internal/behavior"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -191,7 +192,7 @@ type ClickUpConfig struct {
 
 var (
 	repoKeyRE     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
-	modelRE       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$`)
+	modelRE       = behavior.WorkerModelRE
 	shellDomainRE = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 	allowedToolRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}(\([^()\n]{1,200}\))?$`)
 )
@@ -389,13 +390,13 @@ func (c *Config) normalize(home string) error {
 	if l.MaxChangedLines == 0 {
 		l.MaxChangedLines = DefaultMaxChangedLines
 	}
-	if l.WallMinutes < 1 || l.WallMinutes > 24*60 {
+	if l.WallMinutes < 1 || l.WallMinutes > behavior.WorkerMaxWallMinutes {
 		return bad("limits.wall_minutes (1-1440)")
 	}
-	if l.MaxTurns < 1 || l.MaxTurns > 1000 {
+	if l.MaxTurns < 1 || l.MaxTurns > behavior.WorkerMaxTurns {
 		return bad("limits.max_turns (1-1000)")
 	}
-	if l.MaxChangedLines < 1 || l.MaxChangedLines > 1_000_000 {
+	if l.MaxChangedLines < 1 || l.MaxChangedLines > behavior.WorkerMaxChangedLines {
 		return bad("limits.max_changed_lines (1-1000000)")
 	}
 	if c.RetentionDays == 0 {

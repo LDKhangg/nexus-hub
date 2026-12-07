@@ -37,6 +37,7 @@ type ExecRequest struct {
 	FollowUp bool          // use the follow-up prompt
 	Env      []string      // nil: the scrubbed worker environment (ExecutorEnv in a job)
 	Shell    *ShellSpec    // non-nil: Bash runs inside the sandbox (claude only)
+	Model    string        // "" = the executor's configured model
 	OnStart  func(pid int)
 }
 
@@ -114,8 +115,8 @@ func (e *ClaudeExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, 
 			}
 		}
 	}
-	if e.Model != "" {
-		args = append(args, "--model", e.Model)
+	if m := firstNonEmpty(req.Model, e.Model); m != "" {
+		args = append(args, "--model", m)
 	}
 	if req.Resume != "" && sessionIDRE.MatchString(req.Resume) {
 		args = append(args, "--resume", req.Resume)
@@ -342,8 +343,8 @@ func (e *OpencodeExecutor) Name() string { return ExecutorOpencode }
 // Run implements Executor.
 func (e *OpencodeExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	args := []string{"run"}
-	if e.Model != "" {
-		args = append(args, "--model", e.Model)
+	if m := firstNonEmpty(req.Model, e.Model); m != "" {
+		args = append(args, "--model", m)
 	}
 	if e.Agent != "" {
 		args = append(args, "--agent", e.Agent)
