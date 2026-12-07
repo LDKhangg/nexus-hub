@@ -20,10 +20,13 @@ func sp(s string) *string { return &s }
 func ip(i int) *int       { return &i }
 
 // runLease runs one lease carrying hub settings and returns its single new result.
+// leaseID gives each n a distinct 8-char prefix: branch and worktree names use only that prefix.
+func leaseID(n int) string { return fmt.Sprintf("%08x-0000-4000-8000-%012d", 0x0123abcd+n, n) }
+
 func runLease(t *testing.T, e *jobEnv, n int, payload string, s behavior.WorkerSettings) behavior.WorkerResult {
 	t.Helper()
 	before := len(e.hub.resultList())
-	l := jobLease(fmt.Sprintf("0123abcd-0000-4000-8000-%012d", n), payload)
+	l := jobLease(leaseID(n), payload)
 	l.Settings = s
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -203,7 +206,7 @@ func TestJob_LeaseMaxChangedLinesCapsDiff(t *testing.T) {
 	if res.Status != behavior.WorkerStatusNeedsInput || res.ReasonCode != ReasonDiffTooLarge || !strings.Contains(res.Summary, "over the limit of 2") {
 		t.Fatalf("result %+v", res)
 	}
-	if e.hasRef("refs/heads/"+BranchName("FC-1", "0123abcd-0000-4000-8000-000000000001")) || e.gh.Load() != 0 {
+	if e.hasRef("refs/heads/"+BranchName("FC-1", leaseID(1))) || e.gh.Load() != 0 {
 		t.Fatal("an oversized change was pushed")
 	}
 	if !strings.Contains(rules, "under 2 changed lines") {
@@ -351,11 +354,14 @@ func TestJob_SettingsDoNotLeakBetweenJobs(t *testing.T) {
 	runLease(t, e, 1, jobPayload, behavior.WorkerSettings{MaxTurns: ip(7), ClaudeModel: sp("sonnet")})
 	runLease(t, e, 2, jobPayload, behavior.WorkerSettings{})
 	reqs := e.ex.requests()
-	if len(reqs) != 2 || reqs[0].MaxTurns != 7 || reqs[0].Model != "sonnet" {
-		t.Fatalf("first request %+v", reqs)
+	if len(reqs) != 2 {
+		t.Fatalf("executor got %d requests, want 2", len(reqs))
+	}
+	if reqs[0].MaxTurns != 7 || reqs[0].Model != "sonnet" {
+		t.Fatalf("first request model %q turns %d", reqs[0].Model, reqs[0].MaxTurns)
 	}
 	if reqs[1].MaxTurns != e.w.Cfg.Limits.MaxTurns || reqs[1].Model != e.w.Cfg.Claude.Model {
-		t.Fatalf("second request leaked settings: %+v", reqs[1])
+		t.Fatalf("second request leaked settings: model %q turns %d dir %s", reqs[1].Model, reqs[1].MaxTurns, reqs[1].Dir)
 	}
 }
 
@@ -400,11 +406,8 @@ func TestJob_HostileLeaseSettingsNeverReachExecutor(t *testing.T) {
 		if len(reqs) != 1 || reqs[0].Model != e.w.Cfg.Claude.Model || reqs[0].MaxTurns != e.w.Cfg.Limits.MaxTurns {
 			t.Fatalf("model %q: requests %+v", m, reqs)
 		}
-		wantRej := 3
-		if m != "" {
-			wantRej = 4
-		}
-		if res.Status != behavior.WorkerStatusSucceeded || len(res.SettingsRejected) != wantRej {
+		// An empty model is invalid too: clearing a setting is unset, not "".
+		if res.Status != behavior.WorkerStatusSucceeded || len(res.SettingsRejected) != 4 {
 			t.Errorf("model %q: result %+v", m, res)
 		}
 	}
