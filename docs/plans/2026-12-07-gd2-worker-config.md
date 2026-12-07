@@ -1,6 +1,6 @@
 # GĐ2 P4a — Worker settings from the hub
 
-**Status:** DRAFT 2026-12-07, waits for the owner's approval. The design (`docs/superpowers/specs/2026-12-07-gd2-worker-config-design.md`, `7eea8a4`) was approved in chat on 2026-12-07 ("ok duyệt design").
+**Status:** APPROVED 2026-12-07 by the owner in chat ("duyệt ấy"). The design (`docs/superpowers/specs/2026-12-07-gd2-worker-config-design.md`, `7eea8a4`) was approved in chat on 2026-12-07 ("ok duyệt design").
 
 **Goal:** The owner sees and changes a worker device's model and job limits from Telegram (`/worker config|set|unset`), and the device's next job uses them, without editing `worker.yaml` or restarting the worker. The hub can never change tools, shell domains, repos or paths.
 
