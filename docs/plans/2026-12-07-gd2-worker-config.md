@@ -7,11 +7,11 @@
 **Architecture:**
 - The hub stores per-device settings (five keys only) and an audit row per change.
 - Each lease carries the settings read in the same transaction as the lease.
-- The worker merges them over `worker.yaml` per job, after its own check. The worker advertises `settings_v1` and reports its local values in telemetry.
+- The worker merges them over `worker.yaml` per job, after its own check. The worker advertises `settings.v1` and reports its local values in telemetry.
 
 **Tech Stack:** Go, PostgreSQL migration `00046` + sqlc, the existing worker bridge (`/worker/v1`). No new dependency.
 
-**Spec:** the design above. PCC-001 NFR-012 (configurable resource quotas), FR-063 (execution timeout), FR-069 (iteration limit), FR-058 (capability profiles: `settings_v1`), NFR-021 (audit privileged actions), NFR-019 / NFR-017 (sandbox not widened: owner decision A).
+**Spec:** the design above. PCC-001 NFR-012 (configurable resource quotas), FR-063 (execution timeout), FR-069 (iteration limit), FR-058 (capability profiles: `settings.v1`), NFR-021 (audit privileged actions), NFR-019 / NFR-017 (sandbox not widened: owner decision A).
 
 ## Global Constraints
 
@@ -47,7 +47,7 @@
 - L1: storage is a table `worker_device_settings (device_id uuid PK FK worker_devices, settings jsonb NOT NULL bounded ≤ 2048 bytes, updated_at, updated_by)`; audit table `worker_settings_audit (id, workspace_id, device_id, key_code, old_value text NULL, new_value text NULL, actor, created_at)`; `worker_devices.features jsonb NOT NULL DEFAULT '[]'` (array, ≤ 1024 bytes), written on every poll.
 - L2: key codes (JSON names): `claude_model`, `opencode_model`, `limits_wall_minutes`, `limits_max_turns`, `limits_max_changed_lines`. Chat names are the dotted forms.
 - L3: model set for an executor the device does not run: stored, shown as "không dùng" when the device's telemetry `executor` is known.
-- L4: `/worker config` shows "Máy chưa cập nhật, cài đặt từ hub chưa có tác dụng." when the device's last features lack `settings_v1` or it never polled.
+- L4: `/worker config` shows "Máy chưa cập nhật, cài đặt từ hub chưa có tác dụng." when the device's last features lack `settings.v1` or it never polled.
 - L5: rejected keys: per key one `worker_events` row, kind `settings`, reason `settings_rejected_<code>`; the job topic message gets one line "⚠️ Worker bỏ qua cài đặt từ hub: <dotted keys> (dùng worker.yaml)."
 
 ## 2. Requirements and acceptance
@@ -60,13 +60,13 @@
 | REQ-4 | `/worker set <máy> <key> <giá trị>` validates key and value (decimal ints only), stores, writes an audit row with old and new value and the actor, and replies "<key>: <cũ> → <mới>. Áp dụng từ job tiếp theo." Bad key: reply lists the five keys. Bad value: reply names the range or "tên model không hợp lệ". Nothing stored on error. | NFR-012, NFR-021, NFR-019 | T2 |
 | REQ-5 | `/worker unset <máy> <key>` removes the hub value, audits it (new value null), replies "<key>: bỏ cài đặt hub, dùng worker.yaml." Unset of a key not set: same reply, no audit row. `usageWorker` lists `config`, `set`, `unset`. Same authorization as `/worker enroll`. | NFR-021 | T2 |
 | REQ-6 | The hub accepts `settings_rejected` in a job result and applies L5; `local_settings` in telemetry is validated (same bounds) and stored within the 4096-byte cap. | FR-067 | T2 |
-| REQ-7 | The worker advertises `settings_v1`, reports `local_settings` (its `worker.yaml` values for the five keys) in telemetry, and for each lease uses the hub value per key when it passes the shared check, else the `worker.yaml` value, listing rejected codes in the result's `settings_rejected`. Model goes to the executor per run (claude job, session follow-up, opencode); limits (wall, turns, changed lines) come from the job runner, fixed at job start. No `settings` in the lease: exactly today's behaviour. | FR-063, FR-069, NFR-012 | T3 |
+| REQ-7 | The worker advertises `settings.v1`, reports `local_settings` (its `worker.yaml` values for the five keys) in telemetry, and for each lease uses the hub value per key when it passes the shared check, else the `worker.yaml` value, listing rejected codes in the result's `settings_rejected`. Model goes to the executor per run (claude job, session follow-up, opencode); limits (wall, turns, changed lines) come from the job runner, fixed at job start. No `settings` in the lease: exactly today's behaviour. | FR-063, FR-069, NFR-012 | T3 |
 | REQ-8 | The runbook "Local worker" section documents hub settings, the five keys, the local-only rule, and the rollout order (hub first, then the PC worker). | NFR-012 | T3 |
 
 ## 3. Interface decisions
 
 - `behavior` (new `internal/behavior/worker_settings.go`):
-  - `const FeatureSettings = "settings_v1"`; `const WorkerMaxWallMinutes = 1440`, `WorkerMaxTurns = 1000`, `WorkerMaxChangedLines = 1_000_000`; `var WorkerModelRE` (today's `modelRE`).
+  - `const FeatureSettings = "settings.v1"`; `const WorkerMaxWallMinutes = 1440`, `WorkerMaxTurns = 1000`, `WorkerMaxChangedLines = 1_000_000`; `var WorkerModelRE` (today's `modelRE`).
   - `type WorkerSettings struct { ClaudeModel, OpencodeModel *string; WallMinutes, MaxTurns, MaxChangedLines *int }` with JSON tags = L2 codes, `omitempty`.
   - `var WorkerSettingKeys = []string{"claude.model", "opencode.model", "limits.wall_minutes", "limits.max_turns", "limits.max_changed_lines"}`; `func WorkerSettingCode(dotted string) (string, bool)`.
   - `func (s *WorkerSettings) Set(code, raw string) error`, `Unset(code string)`, `Get(code string) (string, bool)`, `CheckKey(code string) error` (one key), `Invalid() []string` (codes failing the check). Errors carry the Vietnamese reason for chat.

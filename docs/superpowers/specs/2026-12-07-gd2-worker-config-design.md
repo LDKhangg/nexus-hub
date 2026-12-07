@@ -113,7 +113,7 @@ changes.
 
 Old workers ignore the unknown field (they do not use strict JSON
 decoding; the builder confirms this and adds a test). The new worker
-advertises the poll feature `settings_v1` through the existing
+advertises the poll feature `settings.v1` through the existing
 `LeasePollFeatures` path; the poll handler passes it through and stores
 the last features on the device (§5.2), so the hub knows whether a device
 applies settings. `WorkerLease` gains the settings map and the worker's
@@ -143,7 +143,7 @@ Extends `/worker` (same authorization as `/worker enroll`):
 
 - `/worker config [<máy>]`: per device, every §5.1 key with its effective
   value and source (`hub` or `máy`), plus a line when the device's last
-  poll did not advertise `settings_v1` or it never polled ("máy chưa cập nhật, cài đặt từ hub chưa có tác
+  poll did not advertise `settings.v1` or it never polled ("máy chưa cập nhật, cài đặt từ hub chưa có tác
   dụng"). Without a device name and with one active device, shows that one;
   with several, shows all. The `máy` value is the device's `worker.yaml`
   value, reported by the worker in telemetry (new optional

@@ -10,7 +10,7 @@ import (
 
 // FeatureSettings is the poll feature a worker sends when it applies the
 // settings carried in a lease.
-const FeatureSettings = "settings_v1"
+const FeatureSettings = "settings.v1"
 
 // Bounds shared by the hub check, the worker settings check and worker.yaml.
 const (
