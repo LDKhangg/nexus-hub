@@ -64,6 +64,9 @@ func effectiveSettings(cfg *Config, hub behavior.WorkerSettings) (model string, 
 
 // localSettings are the worker.yaml values reported in telemetry.
 func localSettings(cfg *Config) *behavior.WorkerSettings {
+	if cfg == nil {
+		return nil
+	}
 	wall, turns, lines := cfg.Limits.WallMinutes, cfg.Limits.MaxTurns, cfg.Limits.MaxChangedLines
 	s := &behavior.WorkerSettings{WallMinutes: &wall, MaxTurns: &turns, MaxChangedLines: &lines}
 	if cfg.Executor == ExecutorOpencode {
