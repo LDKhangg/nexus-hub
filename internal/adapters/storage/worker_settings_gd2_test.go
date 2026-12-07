@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/LDKhangg/nexus-hub/internal/behavior"
 )
@@ -327,8 +328,8 @@ func TestLeaseCarriesSettingsAtLeaseTime(t *testing.T) {
 	e.s.SetDeviceSetting(e.ctx, workspaceA, "pc", "limits_max_turns", wsS("50"), "o")
 	e.s.SetDeviceSetting(e.ctx, workspaceA, "pc", "claude_model", wsS("m2"), "o")
 	// reissue: the device polls again holding a LEASED job
-	e.advance(1)
-	l2, found, err := e.s.LeasePoll(e.ctx, d, e.clock.Add(1))
+	e.advance(time.Second) // R-5: only a poll started after the lease reissues it
+	l2, found, err := e.s.LeasePoll(e.ctx, d, e.s.PollStart())
 	if err != nil || !found || l2.Job.ID != l1.Job.ID {
 		t.Fatalf("reissue: %+v %v %v", l2.Job.ID, found, err)
 	}
@@ -368,11 +369,23 @@ func TestLeaseSurvivesCorruptSettings(t *testing.T) {
 	if l.Job.ID == "" {
 		t.Fatal("no lease")
 	}
-	if l.Settings.MaxTurns != nil {
-		t.Fatalf("garbage turns surfaced: %+v", l.Settings)
+	if !l.Settings.IsZero() {
+		t.Fatalf("garbage surfaced: %+v", l.Settings)
 	}
 	if _, _, err := e.s.DeviceSettings(e.ctx, workspaceA, "pc"); err != nil {
 		t.Fatalf("read of damaged row: %v", err)
+	}
+	// out-of-range or badly shaped values are dropped key by key; valid ones stay
+	d2, _ := e.enroll(t, workspaceA, "pc2")
+	mustExec(t, e.ctx, e.pool, `INSERT INTO worker_device_settings(device_id, workspace_id, settings, updated_by) VALUES($1,$2,'{"limits_max_turns":5000,"claude_model":"-bad","limits_wall_minutes":7}','t')`, d2.ID, workspaceA)
+	e.job(t, workspaceA, nil, "")
+	l2 := e.mustLease(t, d2)
+	if l2.Settings.MaxTurns != nil || l2.Settings.ClaudeModel != nil || l2.Settings.WallMinutes == nil || *l2.Settings.WallMinutes != 7 {
+		t.Fatalf("invalid values not dropped: %+v", l2.Settings)
+	}
+	_, st, _ := e.s.DeviceSettings(e.ctx, workspaceA, "pc2")
+	if st.MaxTurns != nil || st.ClaudeModel != nil || st.WallMinutes == nil {
+		t.Fatalf("config read shows invalid values: %+v", st)
 	}
 }
 
