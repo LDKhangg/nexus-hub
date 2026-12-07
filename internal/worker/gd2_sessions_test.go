@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -435,23 +436,31 @@ func TestSessionClose_IsIdempotentAndKeepsBranch(t *testing.T) {
 	}
 }
 
-// TC-B16 (REQ-10): poll advertises session.v1 while preserving wait_seconds.
+// TC-B16 (REQ-10, REQ-7): poll advertises session.v1 and settings.v1 (shell.v1 only when shell is OK) while preserving wait_seconds.
 func TestHTTPHub_PollAdvertisesSessionCapability(t *testing.T) {
-	var body map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
+	for _, shell := range []bool{false, true} {
+		var body map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		h := NewHTTPHub(srv.URL, "fake-token", nil)
+		h.Shell = shell
+		_, err := h.Poll(context.Background(), 17*time.Second, nil)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
 		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-	h := NewHTTPHub(srv.URL, "fake-token", nil)
-	if _, err := h.Poll(context.Background(), 17*time.Second, nil); err != nil {
-		t.Fatal(err)
-	}
-	features, ok := body["features"].([]any)
-	if !ok || len(features) != 1 || features[0] != behavior.CapabilitySession || body["wait_seconds"] != float64(17) {
-		t.Fatalf("poll body %#v", body)
+		want := []any{behavior.CapabilitySession, behavior.FeatureSettings}
+		if shell {
+			want = append(want, behavior.FeatureShell)
+		}
+		features, ok := body["features"].([]any)
+		if !ok || !reflect.DeepEqual(features, want) || body["wait_seconds"] != float64(17) {
+			t.Fatalf("shell=%v poll body %#v, want features %v", shell, body, want)
+		}
 	}
 }
 
