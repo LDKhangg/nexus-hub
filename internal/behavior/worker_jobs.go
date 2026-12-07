@@ -168,6 +168,8 @@ type WorkerResult struct {
 	Usage             WorkerUsage `json:"usage"`
 	ExecutorSessionID string      `json:"executor_session_id"`
 	Shell             *bool       `json:"shell,omitempty"`
+	// SettingsRejected lists key codes the worker refused from the lease.
+	SettingsRejected []string `json:"settings_rejected,omitempty"`
 }
 
 // WorkerUsage is the executor usage of one job.
@@ -213,6 +215,16 @@ func (r WorkerResult) Validate() error {
 	}
 	if len(r.ExecutorSessionID) > 128 || (r.ExecutorSessionID != "" && !workerArtifactRE.MatchString(r.ExecutorSessionID)) {
 		return fmt.Errorf("%w: executor_session_id", ErrInvalid)
+	}
+	if len(r.SettingsRejected) > len(WorkerSettingCodes) {
+		return fmt.Errorf("%w: settings_rejected", ErrInvalid)
+	}
+	seen := map[string]bool{}
+	for _, code := range r.SettingsRejected {
+		if _, ok := WorkerSettingDotted(code); !ok || seen[code] {
+			return fmt.Errorf("%w: settings_rejected", ErrInvalid)
+		}
+		seen[code] = true
 	}
 	if len(r.ArtifactRefs) > workerMaxArtifacts {
 		return fmt.Errorf("%w: artifact_refs", ErrInvalid)
@@ -268,6 +280,7 @@ type WorkerJob struct {
 type WorkerLease struct {
 	Job        WorkerJob
 	LeaseToken string
+	Settings   WorkerSettings // hub-set settings read in the leasing transaction
 }
 
 // WorkerEvent is one audit row: fixed codes only.
@@ -283,22 +296,23 @@ type WorkerEvent struct {
 // WorkerTelemetry is one bounded metrics snapshot (REQ-18). A nil pointer is
 // "unknown". It never holds paths, process lists, hostnames or addresses.
 type WorkerTelemetry struct {
-	State                string         `json:"state"` // idle | busy
-	CPULoad              *float64       `json:"cpu_load,omitempty"`
-	CPUCores             *int64         `json:"cpu_cores,omitempty"`
-	RAMUsedBytes         *int64         `json:"ram_used_bytes,omitempty"`
-	RAMTotalBytes        *int64         `json:"ram_total_bytes,omitempty"`
-	DiskUsedBytes        *int64         `json:"disk_used_bytes,omitempty"`
-	DiskTotalBytes       *int64         `json:"disk_total_bytes,omitempty"`
-	Executor             string         `json:"executor,omitempty"` // claude | opencode
-	ExecutorVersion      string         `json:"executor_version,omitempty"`
-	ClaudeSessionLeftPct *int64         `json:"claude_session_left_pct,omitempty"`
-	ClaudeSessionResetAt *time.Time     `json:"claude_session_reset_at,omitempty"`
-	ClaudeWeeklyLeftPct  *int64         `json:"claude_weekly_left_pct,omitempty"`
-	ClaudeWeeklyResetAt  *time.Time     `json:"claude_weekly_reset_at,omitempty"`
-	ClaudeObservedAt     *time.Time     `json:"claude_observed_at,omitempty"`
-	ClaudeSeenAt         *time.Time     `json:"claude_seen_at,omitempty"` // set only by the hub
-	Counters             WorkerCounters `json:"counters"`
+	State                string          `json:"state"` // idle | busy
+	CPULoad              *float64        `json:"cpu_load,omitempty"`
+	CPUCores             *int64          `json:"cpu_cores,omitempty"`
+	RAMUsedBytes         *int64          `json:"ram_used_bytes,omitempty"`
+	RAMTotalBytes        *int64          `json:"ram_total_bytes,omitempty"`
+	DiskUsedBytes        *int64          `json:"disk_used_bytes,omitempty"`
+	DiskTotalBytes       *int64          `json:"disk_total_bytes,omitempty"`
+	Executor             string          `json:"executor,omitempty"` // claude | opencode
+	ExecutorVersion      string          `json:"executor_version,omitempty"`
+	ClaudeSessionLeftPct *int64          `json:"claude_session_left_pct,omitempty"`
+	ClaudeSessionResetAt *time.Time      `json:"claude_session_reset_at,omitempty"`
+	ClaudeWeeklyLeftPct  *int64          `json:"claude_weekly_left_pct,omitempty"`
+	ClaudeWeeklyResetAt  *time.Time      `json:"claude_weekly_reset_at,omitempty"`
+	ClaudeObservedAt     *time.Time      `json:"claude_observed_at,omitempty"`
+	ClaudeSeenAt         *time.Time      `json:"claude_seen_at,omitempty"` // set only by the hub
+	Counters             WorkerCounters  `json:"counters"`
+	LocalSettings        *WorkerSettings `json:"local_settings,omitempty"`
 }
 
 // WorkerCounters are cumulative counters reported by the device.
@@ -349,6 +363,9 @@ func (t WorkerTelemetry) Validate() error {
 	}
 	if t.ClaudeObservedAt != nil && t.ClaudeObservedAt.After(time.Now().Add(5*time.Minute)) {
 		return bad("claude_observed_at")
+	}
+	if t.LocalSettings != nil && len(t.LocalSettings.Invalid()) > 0 {
+		return bad("local_settings")
 	}
 	c := t.Counters
 	for _, v := range []int64{c.Jobs, c.Failures, c.ExecutorTokens, c.BusySeconds} {

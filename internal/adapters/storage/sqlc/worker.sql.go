@@ -19,7 +19,7 @@ SET last_seen_at = now(),
         WHERE j.device_id = worker_devices.id AND j.state IN ('LEASED', 'RUNNING', 'CANCELLING')
     ) THEN 'busy' ELSE 'online' END
 WHERE token_hash = $1 AND revoked_at IS NULL
-RETURNING id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at
+RETURNING id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at, features
 `
 
 // Matches an active device by token hash and records contact.
@@ -36,6 +36,7 @@ func (q *Queries) AuthenticateWorkerDevice(ctx context.Context, tokenHash []byte
 		&i.LastSeenAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.Features,
 	)
 	return i, err
 }
@@ -110,7 +111,7 @@ func (q *Queries) CloseQuotaRequest(ctx context.Context, arg CloseQuotaRequestPa
 const createWorkerDevice = `-- name: CreateWorkerDevice :one
 INSERT INTO public.worker_devices (workspace_id, name, token_hash, capabilities)
 VALUES ($1, $2, $3, $4)
-RETURNING id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at
+RETURNING id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at, features
 `
 
 type CreateWorkerDeviceParams struct {
@@ -138,6 +139,7 @@ func (q *Queries) CreateWorkerDevice(ctx context.Context, arg CreateWorkerDevice
 		&i.LastSeenAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.Features,
 	)
 	return i, err
 }
@@ -218,6 +220,15 @@ func (q *Queries) CreateWorkerJob(ctx context.Context, arg CreateWorkerJobParams
 		&i.PinnedDeviceID,
 	)
 	return i, err
+}
+
+const deleteWorkerDeviceSettings = `-- name: DeleteWorkerDeviceSettings :exec
+DELETE FROM public.worker_device_settings WHERE device_id = $1
+`
+
+func (q *Queries) DeleteWorkerDeviceSettings(ctx context.Context, deviceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteWorkerDeviceSettings, deviceID)
+	return err
 }
 
 const deviceHasOtherActiveWorkerJob = `-- name: DeviceHasOtherActiveWorkerJob :one
@@ -444,6 +455,76 @@ func (q *Queries) FinishWorkerJob(ctx context.Context, arg FinishWorkerJobParams
 	return i, err
 }
 
+const getActiveWorkerDeviceByName = `-- name: GetActiveWorkerDeviceByName :one
+SELECT id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at, features FROM public.worker_devices
+WHERE workspace_id = $1 AND name = $2 AND revoked_at IS NULL
+FOR UPDATE
+`
+
+type GetActiveWorkerDeviceByNameParams struct {
+	WorkspaceID pgtype.UUID
+	Name        string
+}
+
+func (q *Queries) GetActiveWorkerDeviceByName(ctx context.Context, arg GetActiveWorkerDeviceByNameParams) (WorkerDevice, error) {
+	row := q.db.QueryRow(ctx, getActiveWorkerDeviceByName, arg.WorkspaceID, arg.Name)
+	var i WorkerDevice
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.TokenHash,
+		&i.Capabilities,
+		&i.State,
+		&i.LastSeenAt,
+		&i.CreatedAt,
+		&i.RevokedAt,
+		&i.Features,
+	)
+	return i, err
+}
+
+const getActiveWorkerDeviceByNameRead = `-- name: GetActiveWorkerDeviceByNameRead :one
+SELECT id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at, features FROM public.worker_devices
+WHERE workspace_id = $1 AND name = $2 AND revoked_at IS NULL
+`
+
+type GetActiveWorkerDeviceByNameReadParams struct {
+	WorkspaceID pgtype.UUID
+	Name        string
+}
+
+func (q *Queries) GetActiveWorkerDeviceByNameRead(ctx context.Context, arg GetActiveWorkerDeviceByNameReadParams) (WorkerDevice, error) {
+	row := q.db.QueryRow(ctx, getActiveWorkerDeviceByNameRead, arg.WorkspaceID, arg.Name)
+	var i WorkerDevice
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.TokenHash,
+		&i.Capabilities,
+		&i.State,
+		&i.LastSeenAt,
+		&i.CreatedAt,
+		&i.RevokedAt,
+		&i.Features,
+	)
+	return i, err
+}
+
+const getWorkerDeviceSettings = `-- name: GetWorkerDeviceSettings :one
+
+SELECT settings FROM public.worker_device_settings WHERE device_id = $1
+`
+
+// Per-device settings (GĐ2 P4a).
+func (q *Queries) GetWorkerDeviceSettings(ctx context.Context, deviceID pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getWorkerDeviceSettings, deviceID)
+	var settings []byte
+	err := row.Scan(&settings)
+	return settings, err
+}
+
 const getWorkerJob = `-- name: GetWorkerJob :one
 SELECT id, workspace_id, execution_id, step_id, required_capabilities, state, device_id, lease_token_hash, lease_expires_at, attempt, result, idempotency_key, payload, progress, progress_seq, leased_at, interrupted_at, created_at, updated_at, finished_at, pinned_device_id FROM public.worker_jobs
 WHERE workspace_id = $1 AND id = $2
@@ -542,6 +623,32 @@ func (q *Queries) InsertWorkerEvent(ctx context.Context, arg InsertWorkerEventPa
 		arg.JobID,
 		arg.Kind,
 		arg.ReasonCode,
+	)
+	return err
+}
+
+const insertWorkerSettingsAudit = `-- name: InsertWorkerSettingsAudit :exec
+INSERT INTO public.worker_settings_audit (workspace_id, device_id, key_code, old_value, new_value, actor)
+VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type InsertWorkerSettingsAuditParams struct {
+	WorkspaceID pgtype.UUID
+	DeviceID    pgtype.UUID
+	KeyCode     string
+	OldValue    pgtype.Text
+	NewValue    pgtype.Text
+	Actor       string
+}
+
+func (q *Queries) InsertWorkerSettingsAudit(ctx context.Context, arg InsertWorkerSettingsAuditParams) error {
+	_, err := q.db.Exec(ctx, insertWorkerSettingsAudit,
+		arg.WorkspaceID,
+		arg.DeviceID,
+		arg.KeyCode,
+		arg.OldValue,
+		arg.NewValue,
+		arg.Actor,
 	)
 	return err
 }
@@ -668,7 +775,7 @@ func (q *Queries) ListOpenQuotaRequests(ctx context.Context) ([]ListOpenQuotaReq
 }
 
 const listWorkerDevices = `-- name: ListWorkerDevices :many
-SELECT id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at FROM public.worker_devices
+SELECT id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at, features FROM public.worker_devices
 WHERE workspace_id = $1
 ORDER BY (revoked_at IS NOT NULL), name, created_at
 `
@@ -692,6 +799,7 @@ func (q *Queries) ListWorkerDevices(ctx context.Context, workspaceID pgtype.UUID
 			&i.LastSeenAt,
 			&i.CreatedAt,
 			&i.RevokedAt,
+			&i.Features,
 		); err != nil {
 			return nil, err
 		}
@@ -834,6 +942,17 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 func (q *Queries) LockSessionCloseJob(ctx context.Context, sessionID string) error {
 	_, err := q.db.Exec(ctx, lockSessionCloseJob, sessionID)
 	return err
+}
+
+const lockWorkerDeviceSettings = `-- name: LockWorkerDeviceSettings :one
+SELECT settings FROM public.worker_device_settings WHERE device_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockWorkerDeviceSettings(ctx context.Context, deviceID pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lockWorkerDeviceSettings, deviceID)
+	var settings []byte
+	err := row.Scan(&settings)
+	return settings, err
 }
 
 const lockWorkerJob = `-- name: LockWorkerJob :one
@@ -1095,7 +1214,7 @@ const revokeWorkerDevice = `-- name: RevokeWorkerDevice :one
 UPDATE public.worker_devices
 SET revoked_at = now(), state = 'offline'
 WHERE workspace_id = $1 AND name = $2 AND revoked_at IS NULL
-RETURNING id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at
+RETURNING id, workspace_id, name, token_hash, capabilities, state, last_seen_at, created_at, revoked_at, features
 `
 
 type RevokeWorkerDeviceParams struct {
@@ -1116,8 +1235,24 @@ func (q *Queries) RevokeWorkerDevice(ctx context.Context, arg RevokeWorkerDevice
 		&i.LastSeenAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.Features,
 	)
 	return i, err
+}
+
+const setWorkerDeviceFeatures = `-- name: SetWorkerDeviceFeatures :exec
+UPDATE public.worker_devices SET features = $1
+WHERE id = $2 AND features IS DISTINCT FROM $1
+`
+
+type SetWorkerDeviceFeaturesParams struct {
+	Features []byte
+	DeviceID pgtype.UUID
+}
+
+func (q *Queries) SetWorkerDeviceFeatures(ctx context.Context, arg SetWorkerDeviceFeaturesParams) error {
+	_, err := q.db.Exec(ctx, setWorkerDeviceFeatures, arg.Features, arg.DeviceID)
+	return err
 }
 
 const updateWorkerJobLease = `-- name: UpdateWorkerJobLease :one
@@ -1221,6 +1356,30 @@ func (q *Queries) UpdateWorkerJobProgress(ctx context.Context, arg UpdateWorkerJ
 		&i.PinnedDeviceID,
 	)
 	return i, err
+}
+
+const upsertWorkerDeviceSettings = `-- name: UpsertWorkerDeviceSettings :exec
+INSERT INTO public.worker_device_settings (device_id, workspace_id, settings, updated_by)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (device_id) DO UPDATE
+SET settings = EXCLUDED.settings, updated_at = now(), updated_by = EXCLUDED.updated_by
+`
+
+type UpsertWorkerDeviceSettingsParams struct {
+	DeviceID    pgtype.UUID
+	WorkspaceID pgtype.UUID
+	Settings    []byte
+	UpdatedBy   string
+}
+
+func (q *Queries) UpsertWorkerDeviceSettings(ctx context.Context, arg UpsertWorkerDeviceSettingsParams) error {
+	_, err := q.db.Exec(ctx, upsertWorkerDeviceSettings,
+		arg.DeviceID,
+		arg.WorkspaceID,
+		arg.Settings,
+		arg.UpdatedBy,
+	)
+	return err
 }
 
 const upsertWorkerTelemetry = `-- name: UpsertWorkerTelemetry :exec
