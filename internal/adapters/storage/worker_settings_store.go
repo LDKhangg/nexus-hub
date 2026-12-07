@@ -49,7 +49,13 @@ func deviceSettings(ctx context.Context, q *sqlc.Queries, dev pgtype.UUID) (beha
 
 func decodeSettings(raw []byte) behavior.WorkerSettings {
 	var st behavior.WorkerSettings
-	_ = json.Unmarshal(raw, &st)
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return behavior.WorkerSettings{}
+	}
+	// A value that fails the hub's own check never reaches a lease.
+	for _, code := range st.Invalid() {
+		st.Unset(code)
+	}
 	return st
 }
 
