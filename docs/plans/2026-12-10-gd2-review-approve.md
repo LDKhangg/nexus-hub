@@ -1,6 +1,6 @@
 # GĐ2 — PR auto-approve with a review comment
 
-**Status:** DRAFT 2026-12-10, waits for the owner's approval.
+**Status:** APPROVED 2026-12-10 by the owner in chat ("duyệt làm liền luôn đi").
 
 **Goal:** When the `pr-auto-approve` behavior approves a pull request, the
 approval carries a short review comment instead of an empty approval. The
