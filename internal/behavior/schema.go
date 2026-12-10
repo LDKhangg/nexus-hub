@@ -101,6 +101,8 @@ type Doc struct {
 	Workflow *WorkflowDoc `json:"workflow,omitempty" yaml:"workflow,omitempty"`
 	// Report says where the owner's Telegram messages of a run go.
 	Report *ReportDoc `json:"report,omitempty" yaml:"report,omitempty"`
+	// Review is the text a github.pr_approve action posts with its approval.
+	Review *ReviewDoc `json:"review,omitempty" yaml:"review,omitempty"`
 }
 
 // Report topic modes. Any other topic value is a fixed topic name.

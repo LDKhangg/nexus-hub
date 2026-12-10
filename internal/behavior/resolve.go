@@ -39,6 +39,9 @@ type ResolvedDoc struct {
 	Workflow *WorkflowDoc
 	// ReportTopic is task, workflow, general or a fixed topic name.
 	ReportTopic string
+	// Review is the behavior's review block with defaults applied; nil when
+	// the behavior declares none (approvals then carry no text).
+	Review *ReviewSpec
 }
 
 // VerdictSpec is a resolved verdict block: the closed list of labels the
@@ -234,6 +237,7 @@ func Resolve(doc Doc, vars map[string]string) (ResolvedDoc, error) {
 	if p := doc.Profile; p != nil {
 		out.Language, out.Tone = p.Language, p.Tone
 	}
+	out.Review = resolveReview(doc.Review)
 	if v := doc.Verdict; v != nil {
 		out.Verdict = &VerdictSpec{Labels: append([]string(nil), v.Labels...), MinConfidence: DefaultVerdictMinConfidence}
 		if v.MinConfidence != nil {

@@ -149,6 +149,10 @@ type RunPROutcome struct {
 	Result   string `json:"result,omitempty"`
 	Code     string `json:"code,omitempty"`
 	ReviewID int64  `json:"review_id,omitempty"`
+	// Comment is the cleaned review text posted (or, in a dry run, that
+	// would be posted); CommentSource is "ai" or "pool".
+	Comment       string `json:"comment,omitempty"`
+	CommentSource string `json:"comment_source,omitempty"`
 }
 
 // Tool outcomes read from the run-level write tools' output, which the
@@ -421,6 +425,15 @@ func (e *Engine) runPRApprove(ctx context.Context, rc RunContext, env runActionE
 			continue
 		}
 		po := RunPROutcome{Repo: pr.Repo, Number: pr.Number}
+		input := map[string]any{"account": account, "repo": pr.Repo, "number": pr.Number}
+		if rc.Doc.Review != nil && tenant.ValidRepo(pr.Repo) && pr.Number >= 1 && pr.Number <= maxPRNumber {
+			po.Comment, po.CommentSource = reviewComment(rc, pr)
+			if po.Comment != "" {
+				input["body"] = po.Comment
+			} else {
+				po.CommentSource = ""
+			}
+		}
 		switch {
 		case !tenant.ValidRepo(pr.Repo) || pr.Number < 1 || pr.Number > maxPRNumber:
 			po.Status, po.Code = OutcomeError, CodeBadTarget
@@ -430,8 +443,7 @@ func (e *Engine) runPRApprove(ctx context.Context, rc RunContext, env runActionE
 			if err := authorizeAction(ctx); err != nil {
 				return o, false, err
 			}
-			res := e.callRunWrite(ctx, rc, env, runActionScope(rc.Run.ID, i, k), ToolPRApprove,
-				map[string]any{"account": account, "repo": pr.Repo, "number": pr.Number})
+			res := e.callRunWrite(ctx, rc, env, runActionScope(rc.Run.ID, i, k), ToolPRApprove, input)
 			status, code, transient := writeStatus(res, env)
 			if transient {
 				return o, true, nil
@@ -572,7 +584,11 @@ func (e *Engine) runActionsReport(ctx context.Context, rc RunContext, res RunAct
 					values.PRRepo = po.Repo
 					values.Link = reporting.PRLink(po.Repo, po.Number)
 				}
-				prLines = append(prLines, "• "+textsFor(rc.Doc.Language).prLine(PRRef{Repo: po.Repo, Number: po.Number}.String(), textsFor(rc.Doc.Language).prWord(po)))
+				line := "• " + textsFor(rc.Doc.Language).prLine(PRRef{Repo: po.Repo, Number: po.Number}.String(), textsFor(rc.Doc.Language).prWord(po))
+				if cl := reviewCommentLine(textsFor(rc.Doc.Language), po, func(s string) string { return e.d.Redactor.CleanOutbound(s, true) }); cl != "" {
+					line += "\n" + cl
+				}
+				prLines = append(prLines, line)
 				if passed(po.Status) && kind != reporting.KindPRSkipped && kind != reporting.KindFailure {
 					kind = reporting.KindPRApprove
 				} else if !passed(po.Status) {
@@ -667,6 +683,9 @@ func runActionsText(t texts, rc RunContext, res RunActionsResult, clean func(str
 			for _, po := range o.PRs {
 				ref := PRRef{Repo: po.Repo, Number: po.Number}.String()
 				b.WriteString("• " + t.prLine(ref, t.prWord(po)) + "\n")
+				if cl := reviewCommentLine(t, po, clean); cl != "" {
+					b.WriteString(cl + "\n")
+				}
 			}
 		case ActionChatReaction:
 			b.WriteString(t.reactionLine(o) + "\n")
@@ -742,4 +761,18 @@ func (e *Engine) undoRunActions(ctx context.Context, rc RunContext, r UndoReques
 	}
 	log.Printf("behavior run %d corr=%s req=%s: undone by owner (%d reactions)", rc.Run.ID, rc.Run.CorrelationID, r.CorrelationID, len(reactions))
 	return t.undone(r.RunID) + byHand, nil
+}
+
+// reviewCommentLine is the report line of a pull request's review text, or
+// "" when it had none. The text is our own cleaned comment; clean still
+// runs over it.
+func reviewCommentLine(t texts, po RunPROutcome, clean func(string) string) string {
+	if po.Comment == "" {
+		return ""
+	}
+	c := strings.Join(strings.Fields(clean(po.Comment)), " ")
+	if c == "" {
+		return ""
+	}
+	return t.commentLine(c, po.CommentSource, po.Status == OutcomeDryRun)
 }
