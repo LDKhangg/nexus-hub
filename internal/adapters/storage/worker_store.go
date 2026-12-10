@@ -96,10 +96,12 @@ func randomWorkerToken() (string, error) {
 func mapWorkerDevice(row sqlc.WorkerDevice) behavior.WorkerDevice {
 	var caps []string
 	_ = json.Unmarshal(row.Capabilities, &caps)
+	var features []string
+	_ = json.Unmarshal(row.Features, &features)
 	return behavior.WorkerDevice{
 		ID: uuidString(row.ID), WorkspaceID: uuidString(row.WorkspaceID), Name: row.Name,
 		Capabilities: caps, State: row.State, LastSeenAt: tsPtr(row.LastSeenAt),
-		CreatedAt: row.CreatedAt.Time, RevokedAt: tsPtr(row.RevokedAt),
+		CreatedAt: row.CreatedAt.Time, RevokedAt: tsPtr(row.RevokedAt), Features: features,
 	}
 }
 
@@ -233,6 +235,9 @@ func (s *WorkerStore) RevokeDevice(ctx context.Context, workspaceID, name string
 	row, err := q.RevokeWorkerDevice(ctx, sqlc.RevokeWorkerDeviceParams{WorkspaceID: ws, Name: name})
 	if err != nil {
 		return notFound(err)
+	}
+	if err := q.DeleteWorkerDeviceSettings(ctx, row.ID); err != nil {
+		return fmt.Errorf("worker settings: %w", err)
 	}
 	if err := q.InsertWorkerEvent(ctx, sqlc.InsertWorkerEventParams{
 		WorkspaceID: ws, DeviceID: row.ID, JobID: pgtype.UUID{}, Kind: "revoked", ReasonCode: "owner_revoked",

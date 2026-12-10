@@ -23,16 +23,17 @@ type pollRequest struct {
 }
 
 type pollResponse struct {
-	JobID                    string          `json:"job_id"`
-	ExecutionID              int64           `json:"execution_id,omitempty"`
-	StepID                   string          `json:"step_id,omitempty"`
-	Attempt                  int             `json:"attempt"`
-	RequiredCapabilities     []string        `json:"required_capabilities"`
-	Payload                  json.RawMessage `json:"payload"`
-	LeaseToken               string          `json:"lease_token"`
-	LeaseExpiresAt           time.Time       `json:"lease_expires_at"`
-	LeaseSeconds             int             `json:"lease_seconds"`
-	HeartbeatIntervalSeconds int             `json:"heartbeat_interval_seconds"`
+	JobID                    string                   `json:"job_id"`
+	ExecutionID              int64                    `json:"execution_id,omitempty"`
+	StepID                   string                   `json:"step_id,omitempty"`
+	Attempt                  int                      `json:"attempt"`
+	RequiredCapabilities     []string                 `json:"required_capabilities"`
+	Payload                  json.RawMessage          `json:"payload"`
+	LeaseToken               string                   `json:"lease_token"`
+	LeaseExpiresAt           time.Time                `json:"lease_expires_at"`
+	LeaseSeconds             int                      `json:"lease_seconds"`
+	HeartbeatIntervalSeconds int                      `json:"heartbeat_interval_seconds"`
+	Settings                 *behavior.WorkerSettings `json:"settings,omitempty"`
 }
 
 type heartbeatRequest struct {
@@ -212,7 +213,11 @@ func (h *WorkerHandler) Poll(c echo.Context) error {
 				payload = json.RawMessage(`{}`)
 			}
 			c.Response().Header().Set("Cache-Control", "no-store")
-			return c.JSON(http.StatusOK, pollResponse{
+			var settings *behavior.WorkerSettings
+			if !lease.Settings.IsZero() {
+				settings = &lease.Settings
+			}
+			return c.JSON(http.StatusOK, pollResponse{Settings: settings,
 				JobID: job.ID, ExecutionID: job.ExecutionID, StepID: job.StepID, Attempt: job.Attempt,
 				RequiredCapabilities: job.RequiredCapabilities, Payload: payload, LeaseToken: lease.LeaseToken,
 				LeaseExpiresAt: expires.UTC(), LeaseSeconds: int(behavior.WorkerLeaseDuration / time.Second),

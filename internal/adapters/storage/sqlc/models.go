@@ -819,6 +819,17 @@ type WorkerDevice struct {
 	LastSeenAt   pgtype.Timestamptz
 	CreatedAt    pgtype.Timestamptz
 	RevokedAt    pgtype.Timestamptz
+	// Poll features the device sent on its last poll (bounded).
+	Features []byte
+}
+
+// Hub-set worker settings per active device (fixed key codes, non-secret values); deleted when the device is revoked.
+type WorkerDeviceSetting struct {
+	DeviceID    pgtype.UUID
+	WorkspaceID pgtype.UUID
+	Settings    []byte
+	UpdatedAt   pgtype.Timestamptz
+	UpdatedBy   string
 }
 
 // One-time worker enrollment codes; only the SHA-256 hash is stored.
@@ -878,6 +889,18 @@ type WorkerQuotaRequest struct {
 	RequestedAt   pgtype.Timestamptz
 	ClosedAt      pgtype.Timestamptz
 	Outcome       pgtype.Text
+}
+
+// Audit of worker setting changes: key code, old and new value (null on unset), actor.
+type WorkerSettingsAudit struct {
+	ID          int64
+	WorkspaceID pgtype.UUID
+	DeviceID    pgtype.UUID
+	KeyCode     string
+	OldValue    pgtype.Text
+	NewValue    pgtype.Text
+	Actor       string
+	CreatedAt   pgtype.Timestamptz
 }
 
 // Where the topic messages of a local task go, and what it works on; ids and counters only.

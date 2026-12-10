@@ -476,22 +476,34 @@ func (s *WorkerStore) refreshDevice(ctx context.Context, q *sqlc.Queries, dev pg
 
 // LeaseJob is LeasePoll for a poll that starts now.
 func (s *WorkerStore) LeaseJob(ctx context.Context, device behavior.WorkerDevice) (behavior.WorkerLease, bool, error) {
-	return s.LeasePollFeatures(ctx, device, s.now(), nil)
+	return s.leasePoll(ctx, device, s.now(), nil, false)
 }
 
 // PollStart returns the store clock's now.
 func (s *WorkerStore) PollStart() time.Time { return s.now() }
 
 func (s *WorkerStore) LeasePoll(ctx context.Context, device behavior.WorkerDevice, pollStarted time.Time) (behavior.WorkerLease, bool, error) {
-	return s.LeasePollFeatures(ctx, device, pollStarted, nil)
+	return s.leasePoll(ctx, device, pollStarted, nil, false)
 }
 
 // LeasePollFeatures gates jobs marked session.v1 on support advertised by the
 // running worker binary, independently of enrollment-time device capabilities.
+// It also stores the advertised features on the device.
 func (s *WorkerStore) LeasePollFeatures(ctx context.Context, device behavior.WorkerDevice, pollStarted time.Time, features []string) (behavior.WorkerLease, bool, error) {
+	return s.leasePoll(ctx, device, pollStarted, features, true)
+}
+
+func (s *WorkerStore) leasePoll(ctx context.Context, device behavior.WorkerDevice, pollStarted time.Time, features []string, storeFeatures bool) (behavior.WorkerLease, bool, error) {
 	ids, err := deviceIDs(device)
 	if err != nil {
 		return behavior.WorkerLease{}, false, err
+	}
+	if storeFeatures {
+		if err := s.q.SetWorkerDeviceFeatures(ctx, sqlc.SetWorkerDeviceFeaturesParams{
+			DeviceID: ids.dev, Features: boundedFeaturesJSON(features),
+		}); err != nil {
+			return behavior.WorkerLease{}, false, err
+		}
 	}
 	now := s.now()
 	sessionFeature := slices.Contains(features, behavior.CapabilitySession)
@@ -564,11 +576,15 @@ func (s *WorkerStore) LeasePollFeatures(ctx context.Context, device behavior.Wor
 	if err := s.refreshDevice(ctx, q, ids.dev, now); err != nil {
 		return behavior.WorkerLease{}, false, err
 	}
+	settings, err := deviceSettings(ctx, q, ids.dev)
+	if err != nil {
+		return behavior.WorkerLease{}, false, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return behavior.WorkerLease{}, false, err
 	}
 	s.notify(ctx, behavior.WorkerChangeLeased, row)
-	return behavior.WorkerLease{Job: mapWorkerJob(row), LeaseToken: token}, true, nil
+	return behavior.WorkerLease{Job: mapWorkerJob(row), LeaseToken: token, Settings: settings}, true, nil
 }
 
 // reissueLease hands the device the job it already holds in LEASED state
@@ -605,10 +621,14 @@ func (s *WorkerStore) reissueLease(ctx context.Context, ids workerDeviceIDs, now
 	if err := s.refreshDevice(ctx, q, ids.dev, now); err != nil {
 		return behavior.WorkerLease{}, false, err
 	}
+	settings, err := deviceSettings(ctx, q, ids.dev)
+	if err != nil {
+		return behavior.WorkerLease{}, false, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return behavior.WorkerLease{}, false, err
 	}
-	return behavior.WorkerLease{Job: mapWorkerJob(row), LeaseToken: token}, true, nil
+	return behavior.WorkerLease{Job: mapWorkerJob(row), LeaseToken: token, Settings: settings}, true, nil
 }
 
 // heldJob is a job row locked for a device request.
@@ -877,6 +897,11 @@ func (s *WorkerStore) ReportResult(ctx context.Context, device behavior.WorkerDe
 	}
 	if err := q.InsertWorkerEvent(ctx, workerEvent(ids.ws, ids.dev, row.ID, behavior.WorkerEventResultPrefix+r.Status, r.ReasonCode)); err != nil {
 		return behavior.WorkerJob{}, false, err
+	}
+	for _, code := range r.SettingsRejected {
+		if err := q.InsertWorkerEvent(ctx, workerEvent(ids.ws, ids.dev, row.ID, behavior.WorkerEventSettings, behavior.WorkerEventSettingsRejectedPrefix+code)); err != nil {
+			return behavior.WorkerJob{}, false, err
+		}
 	}
 	if err := s.refreshDevice(ctx, q, ids.dev, now); err != nil {
 		return behavior.WorkerJob{}, false, err

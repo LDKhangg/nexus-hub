@@ -34,16 +34,17 @@ var (
 
 // Lease is one job handed to this device by a poll.
 type Lease struct {
-	JobID                    string          `json:"job_id"`
-	ExecutionID              int64           `json:"execution_id,omitempty"`
-	StepID                   string          `json:"step_id,omitempty"`
-	Attempt                  int             `json:"attempt"`
-	RequiredCapabilities     []string        `json:"required_capabilities"`
-	Payload                  json.RawMessage `json:"payload"`
-	LeaseToken               string          `json:"lease_token"`
-	LeaseExpiresAt           time.Time       `json:"lease_expires_at"`
-	LeaseSeconds             int             `json:"lease_seconds"`
-	HeartbeatIntervalSeconds int             `json:"heartbeat_interval_seconds"`
+	JobID                    string                  `json:"job_id"`
+	ExecutionID              int64                   `json:"execution_id,omitempty"`
+	StepID                   string                  `json:"step_id,omitempty"`
+	Attempt                  int                     `json:"attempt"`
+	RequiredCapabilities     []string                `json:"required_capabilities"`
+	Payload                  json.RawMessage         `json:"payload"`
+	LeaseToken               string                  `json:"lease_token"`
+	LeaseExpiresAt           time.Time               `json:"lease_expires_at"`
+	LeaseSeconds             int                     `json:"lease_seconds"`
+	HeartbeatIntervalSeconds int                     `json:"heartbeat_interval_seconds"`
+	Settings                 behavior.WorkerSettings `json:"settings"`
 }
 
 // HeartbeatReply is the hub's answer to a heartbeat.
@@ -169,7 +170,7 @@ func jobPath(jobID, op string) string {
 // Poll implements Hub.
 func (h *HTTPHub) Poll(ctx context.Context, wait time.Duration, t *behavior.WorkerTelemetry) (*Lease, error) {
 	secs := int(wait / time.Second)
-	features := []string{behavior.CapabilitySession}
+	features := []string{behavior.CapabilitySession, behavior.FeatureSettings}
 	if h.Shell {
 		features = append(features, behavior.FeatureShell)
 	}

@@ -22,6 +22,7 @@ type WorkerDevice struct {
 	LastSeenAt   *time.Time
 	CreatedAt    time.Time
 	RevokedAt    *time.Time
+	Features     []string
 }
 
 // DisplayState is "revoked", "online" or "offline" at the given time.

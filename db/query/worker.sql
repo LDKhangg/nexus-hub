@@ -352,3 +352,37 @@ SELECT EXISTS (
           OR r.requested_at > (t.snapshot->>'claude_seen_at')::timestamptz
       )
 )::boolean;
+
+-- Per-device settings (GĐ2 P4a).
+
+-- name: GetWorkerDeviceSettings :one
+SELECT settings FROM public.worker_device_settings WHERE device_id = sqlc.arg(device_id);
+
+-- name: LockWorkerDeviceSettings :one
+SELECT settings FROM public.worker_device_settings WHERE device_id = sqlc.arg(device_id) FOR UPDATE;
+
+-- name: GetActiveWorkerDeviceByName :one
+SELECT * FROM public.worker_devices
+WHERE workspace_id = sqlc.arg(workspace_id) AND name = sqlc.arg(name) AND revoked_at IS NULL
+FOR UPDATE;
+
+-- name: UpsertWorkerDeviceSettings :exec
+INSERT INTO public.worker_device_settings (device_id, workspace_id, settings, updated_by)
+VALUES (sqlc.arg(device_id), sqlc.arg(workspace_id), sqlc.arg(settings), sqlc.arg(updated_by))
+ON CONFLICT (device_id) DO UPDATE
+SET settings = EXCLUDED.settings, updated_at = now(), updated_by = EXCLUDED.updated_by;
+
+-- name: InsertWorkerSettingsAudit :exec
+INSERT INTO public.worker_settings_audit (workspace_id, device_id, key_code, old_value, new_value, actor)
+VALUES (sqlc.arg(workspace_id), sqlc.arg(device_id), sqlc.arg(key_code), sqlc.narg(old_value), sqlc.narg(new_value), sqlc.arg(actor));
+
+-- name: DeleteWorkerDeviceSettings :exec
+DELETE FROM public.worker_device_settings WHERE device_id = sqlc.arg(device_id);
+
+-- name: SetWorkerDeviceFeatures :exec
+UPDATE public.worker_devices SET features = sqlc.arg(features)
+WHERE id = sqlc.arg(device_id) AND features IS DISTINCT FROM sqlc.arg(features);
+
+-- name: GetActiveWorkerDeviceByNameRead :one
+SELECT * FROM public.worker_devices
+WHERE workspace_id = sqlc.arg(workspace_id) AND name = sqlc.arg(name) AND revoked_at IS NULL;

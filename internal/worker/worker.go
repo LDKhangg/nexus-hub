@@ -469,6 +469,7 @@ func (w *Worker) telemetry(ctx context.Context, state string) *behavior.WorkerTe
 	}
 	t.Counters = w.counters
 	w.mu.Unlock()
+	t.LocalSettings = localSettings(w.Cfg)
 	if t.Validate() != nil {
 		// Never send a snapshot the hub would reject: keep only the safe core.
 		t = behavior.WorkerTelemetry{State: state, Executor: t.Executor, Counters: t.Counters}

@@ -155,6 +155,10 @@ type jobRun struct {
 	late     int  // instructions that arrived after the executor finished
 	shell    bool // this session run is sandbox-capable and still has its shell
 
+	model    string    // effective model for this job ("" = executor default)
+	limits   jobLimits // effective limits for this job
+	rejected []string  // hub setting codes this worker refused
+
 	instrText string // what the instruction file should contain (under mu)
 }
 
@@ -171,6 +175,10 @@ func (w *Worker) handleLease(ctx context.Context, l *Lease) {
 	}
 	defer j.Close()
 	r := &jobRun{w: w, j: j, lease: l, start: w.now(), interval: heartbeatInterval(l.HeartbeatIntervalSeconds)}
+	r.model, r.limits, r.rejected = effectiveSettings(w.Cfg, l.Settings)
+	if len(r.rejected) > 0 {
+		w.logf("worker: settings rejected %s", strings.Join(r.rejected, ","))
+	}
 	if st := j.State(); st.Workspace != nil {
 		r.ws = *st.Workspace
 	}
@@ -225,6 +233,7 @@ func (r *jobRun) run(ctx context.Context) {
 		on := r.shell
 		res.Shell = &on
 	}
+	res.SettingsRejected = r.rejected
 	res.Usage = r.usage
 	res.Usage.DurationSeconds = int64(w.now().Sub(r.start) / time.Second)
 	if res.Usage.DurationSeconds < 0 {
@@ -511,11 +520,11 @@ func (r *jobRun) execute(ctx context.Context) behavior.WorkerResult {
 		res.TestOutcome = testOutcome
 		return res
 	}
-	if diff.Weighted() > int64(w.Cfg.Limits.MaxChangedLines) {
-		note := fmt.Sprintf("The change has %d changed lines, over the limit of %d; nothing was pushed. The worktree is kept.", diff.Changed(), w.Cfg.Limits.MaxChangedLines)
+	if diff.Weighted() > int64(r.limits.MaxChangedLines) {
+		note := fmt.Sprintf("The change has %d changed lines, over the limit of %d; nothing was pushed. The worktree is kept.", diff.Changed(), r.limits.MaxChangedLines)
 		if diff.Binary > 0 {
 			note = fmt.Sprintf("The change has %d changed lines and %d binary files (each counts as %d lines), over the limit of %d; nothing was pushed. The worktree is kept.",
-				diff.Changed(), diff.Binary, BinaryFileWeight, w.Cfg.Limits.MaxChangedLines)
+				diff.Changed(), diff.Binary, BinaryFileWeight, r.limits.MaxChangedLines)
 		}
 		res := r.result(behavior.WorkerStatusNeedsInput, ReasonDiffTooLarge, joinSummary(final, note))
 		res.TestOutcome = testOutcome
@@ -812,7 +821,7 @@ func (r *jobRun) writeInstructions(ctx context.Context) error {
 		}
 	}
 	fmt.Fprintf(&sb, "# Rules\n\n- Work only inside this repository directory.\n- Do not commit, push, change branches or open pull requests; the worker does that.\n- Keep the change under %d changed lines.\n- Never print or copy credentials, tokens or files outside this repository.\n",
-		r.w.Cfg.Limits.MaxChangedLines)
+		r.limits.MaxChangedLines)
 	if r.shell {
 		sb.WriteString("\n## Tools\n\n" +
 			"- Bash runs inside a sandbox: no network except Go modules and GitHub downloads, no access to credentials, no push.\n" +
@@ -887,8 +896,8 @@ func (r *jobRun) appendFollowUps() (bool, error) {
 // limits.
 func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.WorkerResult, bool) {
 	w := r.w
-	deadline := r.start.Add(time.Duration(w.Cfg.Limits.WallMinutes) * time.Minute)
-	turnsLeft := int64(w.Cfg.Limits.MaxTurns)
+	deadline := r.start.Add(time.Duration(r.limits.WallMinutes) * time.Minute)
+	turnsLeft := int64(r.limits.MaxTurns)
 	session := ""
 	if r.spec.Session != nil {
 		session = r.spec.Session.Resume
@@ -931,7 +940,7 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.Work
 	followUp := false
 	for run := 0; run <= maxFollowUps; run++ {
 		res, err := w.Exec.Run(ctx, ExecRequest{Dir: r.ws.Worktree, MaxTurns: int(turnsLeft), Timeout: deadline.Sub(w.now()),
-			Resume: session, FollowUp: followUp, Env: env, Shell: shell})
+			Resume: session, FollowUp: followUp, Env: env, Shell: shell, Model: r.model})
 		r.usage.Turns += res.Turns
 		r.usage.InputTokens += res.InputTokens
 		r.usage.OutputTokens += res.OutputTokens
@@ -969,10 +978,10 @@ func (r *jobRun) runExecutor(ctx context.Context) (string, string, behavior.Work
 			return final, session, r.result(behavior.WorkerStatusFailed, ReasonSubscriptionLimit, subscriptionLimitSummary(res)), false
 		case res.TimedOut:
 			return final, session, r.result(behavior.WorkerStatusFailed, ReasonExecutorTimeout,
-				joinSummary(final, fmt.Sprintf("The executor hit the %d-minute wall-clock limit. The worktree is kept.", w.Cfg.Limits.WallMinutes))), false
+				joinSummary(final, fmt.Sprintf("The executor hit the %d-minute wall-clock limit. The worktree is kept.", r.limits.WallMinutes))), false
 		case res.TurnLimit:
 			return final, session, r.result(behavior.WorkerStatusFailed, ReasonTurnLimit,
-				joinSummary(final, fmt.Sprintf("The executor hit the %d-turn limit. The worktree is kept.", w.Cfg.Limits.MaxTurns))), false
+				joinSummary(final, fmt.Sprintf("The executor hit the %d-turn limit. The worktree is kept.", r.limits.MaxTurns))), false
 		case res.ExitCode != 0:
 			return final, session, r.result(behavior.WorkerStatusFailed, ReasonExecutorCrash,
 				joinSummary(final, fmt.Sprintf("The executor exited with code %d. The worktree is kept.", res.ExitCode))), false

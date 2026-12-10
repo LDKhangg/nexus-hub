@@ -1532,6 +1532,28 @@ A job is not given to a device below `worker_min_claude_left` or
 `worker_min_disk_free`, or above `worker_max_ram_used`; it waits and the topic
 says why. Unknown values never block. Restart the hub after changing them.
 
+### Settings from the hub
+
+The owner can change five worker options per device from Telegram, without
+editing `worker.yaml` on the PC: `claude.model`, `opencode.model`,
+`limits.wall_minutes` (1-1440), `limits.max_turns` (1-1000) and
+`limits.max_changed_lines` (1-1000000). Models match
+`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$`.
+
+- `/worker config` shows the effective values and where each comes from.
+- `/worker set <device> <key> <value>` and `/worker unset <device> <key>`
+  change one key of one device (for example
+  `/worker set pc limits.max_turns 30`).
+- A change applies from the next job; a running job keeps the values it
+  started with. A value the worker refuses is ignored for that job (the
+  `worker.yaml` value is used) and the result reports its key code.
+- The hub cannot change tools, shell domains, repositories or paths. Those
+  stay in `worker.yaml` on the PC.
+- Rollout order: deploy the hub first, then update the PC worker. Until the
+  worker is updated, `/worker config` says "Máy chưa cập nhật..." for that
+  device. The hub still sends the settings in its leases, but an old worker
+  ignores them and keeps its `worker.yaml` values.
+
 ### Offline, revoke, lost laptop
 
 - **Offline:** the job waits in `WAITING_FOR_WORKER`. When a matching device
