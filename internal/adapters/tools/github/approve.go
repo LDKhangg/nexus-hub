@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/LDKhangg/nexus-hub/internal/adapters/github"
 	"github.com/LDKhangg/nexus-hub/internal/agent/tools"
@@ -64,7 +65,8 @@ var (
 )
 
 // NewApproveTool returns github_pr_approve. Input:
-// {"account":"<hub account name>","repo":"owner/name","number":<n>}.
+// {"account":"<hub account name>","repo":"owner/name","number":<n>} and an
+// optional "body" (the review text).
 // Its output names the pull request, the outcome and the review id:
 // "pr=owner/name#n outcome=approved|already_approved review_id=<id>".
 func NewApproveTool(api API, directories ...people.Resolver) tools.Tool {
@@ -74,11 +76,12 @@ func NewApproveTool(api API, directories ...people.Resolver) tools.Tool {
 	}
 	return &approveTool{api: api, people: directory, spec: tools.ToolSpec{
 		Name: ToolPRApprove,
-		Description: "Approve an open pull request as the named hub GitHub account (type pat), with no review text. " +
+		Description: "Approve an open pull request as the named hub GitHub account (type pat), with an optional review text. " +
 			"Does nothing when that account's latest review is already an approval.",
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` +
 			`"account":{"type":"string","minLength":1,"maxLength":63},` +
-			`"repo":{"type":"string","description":"owner/name"},"number":{"type":"integer","minimum":1}},` +
+			`"repo":{"type":"string","description":"owner/name"},"number":{"type":"integer","minimum":1},` +
+			`"body":{"type":"string","maxLength":1000}},` +
 			`"required":["account","repo","number"]}`),
 		Tier: tenant.TierWrite,
 	}}
@@ -92,7 +95,11 @@ type approveInput struct {
 	Account string  `json:"account"`
 	Repo    string  `json:"repo"`
 	Number  float64 `json:"number"`
+	Body    string  `json:"body,omitempty"`
 }
+
+// maxApproveBodyRunes caps the review text of an approval.
+const maxApproveBodyRunes = 1000
 
 func decodeApprove(raw json.RawMessage) (approveInput, error) {
 	var in approveInput
@@ -103,6 +110,9 @@ func decodeApprove(raw json.RawMessage) (approveInput, error) {
 	}
 	if !tenant.ValidCredentialRef(in.Account) || !tenant.ValidRepo(in.Repo) ||
 		in.Number < 1 || in.Number > 1e9 || in.Number != math.Trunc(in.Number) {
+		return in, toolErr("invalid_input")
+	}
+	if utf8.RuneCountInString(in.Body) > maxApproveBodyRunes {
 		return in, toolErr("invalid_input")
 	}
 	return in, nil
@@ -166,8 +176,12 @@ func (t *approveTool) Run(ctx context.Context, c tools.Call) (tools.ToolOutput, 
 		return tools.ToolOutput{Text: text, Summary: text}, nil
 	}
 
+	payload := map[string]string{"event": "APPROVE"}
+	if in.Body != "" {
+		payload["body"] = in.Body
+	}
 	var out review
-	if err := t.do(ctx, c, in.Repo, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", in.Repo, n), map[string]string{"event": "APPROVE"}, &out, true); err != nil {
+	if err := t.do(ctx, c, in.Repo, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", in.Repo, n), payload, &out, true); err != nil {
 		return tools.ToolOutput{}, err
 	}
 	text := fmt.Sprintf("pr=%s outcome=%s review_id=%d", ref, OutcomeApproved, out.ID)

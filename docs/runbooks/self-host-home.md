@@ -442,6 +442,20 @@ nh trace --workspace-id $WS <run id>                      # the verdict, each PR
 On Telegram, `/trace #<run id>` or `/trace clickup:chat:<message id>` shows
 the same.
 
+**Review comment.** The example has a `review` block, so each approval
+carries a short comment. After the approve gate passed, the model reads the
+PR diff and writes one or two sentences (one extra model call per PR, its
+cost counted in the run). Any failure (no provider, no diff, bad output)
+uses a random line from `review.comments`. The text is cleaned first: no
+mentions, links or code, at most 400 characters. The diff sent to the model
+is capped at `review.max_diff_bytes` (default 60000). The comment never
+decides the approval, and a PR that is already approved gets no second
+comment. A dry run shows the comment in the report without posting it. The
+diff is read with the same `github_account` (a `pat` account) and is never
+stored or logged. To turn the AI off, set `ai: false`; the `comments` pool
+is then required and one line is picked at random. Remove the whole
+`review` block to approve with no text.
+
 **e. Probe the reaction name.** The default is `white_check_mark` (✅). ClickUp
 only accepts names it knows, and a dry run does not call ClickUp. On the
 first live run (step f), if the Telegram report says `reaction_unsupported`,

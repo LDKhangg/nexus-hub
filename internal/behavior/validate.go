@@ -268,6 +268,7 @@ func validate(doc Doc, vars map[string]string, allowed map[string]bool, env *val
 			c.add("report.topic", "must be task, workflow, general or a name of 1-%d bytes without control characters", MaxReportTopicBytes)
 		}
 	}
+	c.checkReview(doc)
 	if doc.Model != "" && !validModelID(doc.Model) {
 		c.add("model", "must be a model ID")
 	}

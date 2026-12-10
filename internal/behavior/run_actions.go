@@ -72,6 +72,19 @@ type RunActionsResult struct {
 	// Verdict is the run's model verdict (behaviors with a verdict block),
 	// recorded by the model step before any run-level action runs.
 	Verdict *RunVerdict `json:"verdict,omitempty"`
+	// Comments are the review texts written for the run's pull requests
+	// before its actions ran (behaviors with a review block), so a retry
+	// posts the same text and makes no second model call.
+	Comments []RunReviewComment `json:"comments,omitempty"`
+}
+
+// RunReviewComment is the stored review text of one pull request. Text is
+// our own cleaned comment; Source is CommentSourceAI or CommentSourcePool.
+type RunReviewComment struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Text   string `json:"text,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 // RunVerdict is a run's model verdict as stored. Summary is model output,
@@ -149,6 +162,10 @@ type RunPROutcome struct {
 	Result   string `json:"result,omitempty"`
 	Code     string `json:"code,omitempty"`
 	ReviewID int64  `json:"review_id,omitempty"`
+	// Comment is the cleaned review text posted (or, in a dry run, that
+	// would be posted); CommentSource is "ai" or "pool".
+	Comment       string `json:"comment,omitempty"`
+	CommentSource string `json:"comment_source,omitempty"`
 }
 
 // Tool outcomes read from the run-level write tools' output, which the
@@ -386,6 +403,55 @@ func (e *Engine) callRunWrite(ctx context.Context, rc RunContext, env runActionE
 	return e.d.Callers(rc.Run, scope, policy, env.cfg.ClickUpTokenRef).Call(ctx, 1, tool, raw)
 }
 
+// ReviewDiffReader reads a pull request's change for the AI review comment.
+// The Engine implements it; the run worker uses it when the run's
+// RunActionRunner does.
+type ReviewDiffReader interface {
+	PRDiff(ctx context.Context, rc RunContext, account, repo string, number, maxBytes int) (string, error)
+}
+
+var _ ReviewDiffReader = (*Engine)(nil)
+
+// reviewDiffOutputCap is the executor output cap of a diff read: the
+// largest max_bytes plus room for the executor's own truncation marker.
+const reviewDiffOutputCap = 210000
+
+// DiffError is a failed diff read; Code is a safe tool or engine code.
+type DiffError struct{ Code string }
+
+func (e *DiffError) Error() string { return "behavior: pr diff failed: " + e.Code }
+
+// PRDiff runs github_pr_diff as account through the action executor (only
+// that tool enabled, the source's GitHub accounts) and returns its text.
+// A failure is a *DiffError with a safe code, or the context's error.
+func (e *Engine) PRDiff(ctx context.Context, rc RunContext, account, repo string, number, maxBytes int) (string, error) {
+	cfg, err := e.d.Policies.RunPolicy(ctx, rc.Run.WorkspaceID, rc.Trigger.IntegrationID)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return "", cerr
+		}
+		return "", &DiffError{Code: CodePolicyUnavailable}
+	}
+	raw, err := json.Marshal(map[string]any{"account": account, "repo": repo, "number": number, "max_bytes": maxBytes})
+	if err != nil {
+		return "", &DiffError{Code: "invalid_input"}
+	}
+	policy := tenant.ToolPolicyConfig{Enabled: []string{ToolPRDiff}, MaxWritesPerJob: runActionMaxWrites, Accounts: cfg.Tools.Accounts}
+	scope := fmt.Sprintf("behavior_run_diff:%d:%s#%d", rc.Run.ID, repo, number)
+	res := e.d.Callers(rc.Run, scope, policy, cfg.ClickUpTokenRef).Call(ctx, 1, ToolPRDiff, raw)
+	if cerr := ctx.Err(); cerr != nil {
+		return "", cerr
+	}
+	if res.IsError || res.Status != tools.StatusOK {
+		code := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(res.Content, "error: "), "denied: "))
+		if !codeRe.MatchString(code) {
+			code = "diff_failed"
+		}
+		return "", &DiffError{Code: code}
+	}
+	return res.Content, nil
+}
+
 // writeStatus maps a write tool result to a run-level status and code.
 // transient is a failure that had no effect and may be tried again; on the
 // run's last attempt it is final (an error).
@@ -421,6 +487,15 @@ func (e *Engine) runPRApprove(ctx context.Context, rc RunContext, env runActionE
 			continue
 		}
 		po := RunPROutcome{Repo: pr.Repo, Number: pr.Number}
+		input := map[string]any{"account": account, "repo": pr.Repo, "number": pr.Number}
+		if rc.Doc.Review != nil && tenant.ValidRepo(pr.Repo) && pr.Number >= 1 && pr.Number <= maxPRNumber {
+			po.Comment, po.CommentSource = reviewComment(rc, pr)
+			if po.Comment != "" {
+				input["body"] = po.Comment
+			} else {
+				po.CommentSource = ""
+			}
+		}
 		switch {
 		case !tenant.ValidRepo(pr.Repo) || pr.Number < 1 || pr.Number > maxPRNumber:
 			po.Status, po.Code = OutcomeError, CodeBadTarget
@@ -430,8 +505,7 @@ func (e *Engine) runPRApprove(ctx context.Context, rc RunContext, env runActionE
 			if err := authorizeAction(ctx); err != nil {
 				return o, false, err
 			}
-			res := e.callRunWrite(ctx, rc, env, runActionScope(rc.Run.ID, i, k), ToolPRApprove,
-				map[string]any{"account": account, "repo": pr.Repo, "number": pr.Number})
+			res := e.callRunWrite(ctx, rc, env, runActionScope(rc.Run.ID, i, k), ToolPRApprove, input)
 			status, code, transient := writeStatus(res, env)
 			if transient {
 				return o, true, nil
@@ -572,7 +646,11 @@ func (e *Engine) runActionsReport(ctx context.Context, rc RunContext, res RunAct
 					values.PRRepo = po.Repo
 					values.Link = reporting.PRLink(po.Repo, po.Number)
 				}
-				prLines = append(prLines, "• "+textsFor(rc.Doc.Language).prLine(PRRef{Repo: po.Repo, Number: po.Number}.String(), textsFor(rc.Doc.Language).prWord(po)))
+				line := "• " + textsFor(rc.Doc.Language).prLine(PRRef{Repo: po.Repo, Number: po.Number}.String(), textsFor(rc.Doc.Language).prWord(po))
+				if cl := reviewCommentLine(textsFor(rc.Doc.Language), po, func(s string) string { return e.d.Redactor.CleanOutbound(s, true) }); cl != "" {
+					line += "\n" + cl
+				}
+				prLines = append(prLines, line)
 				if passed(po.Status) && kind != reporting.KindPRSkipped && kind != reporting.KindFailure {
 					kind = reporting.KindPRApprove
 				} else if !passed(po.Status) {
@@ -667,6 +745,9 @@ func runActionsText(t texts, rc RunContext, res RunActionsResult, clean func(str
 			for _, po := range o.PRs {
 				ref := PRRef{Repo: po.Repo, Number: po.Number}.String()
 				b.WriteString("• " + t.prLine(ref, t.prWord(po)) + "\n")
+				if cl := reviewCommentLine(t, po, clean); cl != "" {
+					b.WriteString(cl + "\n")
+				}
 			}
 		case ActionChatReaction:
 			b.WriteString(t.reactionLine(o) + "\n")
@@ -742,4 +823,18 @@ func (e *Engine) undoRunActions(ctx context.Context, rc RunContext, r UndoReques
 	}
 	log.Printf("behavior run %d corr=%s req=%s: undone by owner (%d reactions)", rc.Run.ID, rc.Run.CorrelationID, r.CorrelationID, len(reactions))
 	return t.undone(r.RunID) + byHand, nil
+}
+
+// reviewCommentLine is the report line of a pull request's review text, or
+// "" when it had none. The text is our own cleaned comment; clean still
+// runs over it.
+func reviewCommentLine(t texts, po RunPROutcome, clean func(string) string) string {
+	if po.Comment == "" || !passed(po.Status) {
+		return ""
+	}
+	c := strings.Join(strings.Fields(clean(po.Comment)), " ")
+	if c == "" {
+		return ""
+	}
+	return t.commentLine(c, po.CommentSource, po.Status == OutcomeDryRun)
 }

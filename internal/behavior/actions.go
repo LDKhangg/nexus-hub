@@ -45,7 +45,10 @@ const (
 // the policy's Accounts; ToolChatReaction takes
 // {"team_id","message_id","reaction"} and the ClickUp token reference.
 const (
-	ToolPRApprove    = "github_pr_approve"
+	ToolPRApprove = "github_pr_approve"
+	// ToolPRDiff reads a pull request's change for the AI review comment
+	// (ActionOnly, read tier); it takes {"account","repo","number","max_bytes"}.
+	ToolPRDiff       = "github_pr_diff"
 	ToolChatReaction = "clickup_chat_reaction"
 	// ToolChatReactionRemove undoes ToolChatReaction (same input); a
 	// reaction already gone counts as removed.
@@ -140,6 +143,8 @@ func ActionExecutorFactory(reg *tools.Registry, store tools.ToolRunStore, san to
 		limits := base
 		limits.MaxCalls = 4
 		limits.MaxDangerous = 0
+		// A diff read returns up to the review's max_diff_bytes.
+		limits.OutputCap = max(limits.OutputCap, reviewDiffOutputCap)
 		e := tools.NewExecutor(reg, policy, limits, store, san, run.ID, run.WorkspaceID, tools.WithPolicy(gate, nhpolicy.ActorBehavior))
 		e.ClickUpTokenRef = ref
 		e.KeyScope = scope

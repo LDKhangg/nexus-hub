@@ -171,6 +171,18 @@ func (t texts) prWord(po RunPROutcome) string {
 	return t.outcomeWord(po.Status, po.Code)
 }
 
+// commentLine reports the review text of an approval and where it came from.
+func (t texts) commentLine(comment, source string, dry bool) string {
+	label := t.pick("bộ câu", "pool")
+	if source == CommentSourceAI {
+		label = "AI"
+	}
+	if dry {
+		return t.pick("💬 sẽ approve với: ", "💬 would approve with: ") + comment + " (" + label + ")"
+	}
+	return "💬 " + comment + " (" + label + ")"
+}
+
 // outcomeWord describes a run-level status that is not a success.
 func (t texts) outcomeWord(status, code string) string {
 	if !codeRe.MatchString(code) {
