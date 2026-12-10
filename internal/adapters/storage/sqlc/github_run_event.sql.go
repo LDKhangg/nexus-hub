@@ -11,6 +11,82 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimGitHubRunEvents = `-- name: ClaimGitHubRunEvents :many
+UPDATE public.github_run_events
+SET attempts = attempts + 1, lease_until = $1::timestamptz, updated_at = now()
+WHERE id IN (
+    SELECT g.id FROM public.github_run_events g
+    WHERE g.status = 'pending'
+      AND g.next_attempt_at <= $2::timestamptz
+      AND (g.lease_until IS NULL OR g.lease_until <= $2::timestamptz)
+    ORDER BY g.id
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id, workspace_id, integration_id, delivery_id, event, attempts
+`
+
+type ClaimGitHubRunEventsParams struct {
+	LeaseUntil pgtype.Timestamptz
+	Now        pgtype.Timestamptz
+	Batch      int32
+}
+
+type ClaimGitHubRunEventsRow struct {
+	ID            int64
+	WorkspaceID   pgtype.UUID
+	IntegrationID pgtype.UUID
+	DeliveryID    string
+	Event         []byte
+	Attempts      int32
+}
+
+func (q *Queries) ClaimGitHubRunEvents(ctx context.Context, arg ClaimGitHubRunEventsParams) ([]ClaimGitHubRunEventsRow, error) {
+	rows, err := q.db.Query(ctx, claimGitHubRunEvents, arg.LeaseUntil, arg.Now, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimGitHubRunEventsRow
+	for rows.Next() {
+		var i ClaimGitHubRunEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.IntegrationID,
+			&i.DeliveryID,
+			&i.Event,
+			&i.Attempts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const gitHubRunSent = `-- name: GitHubRunSent :one
+SELECT EXISTS (
+    SELECT 1 FROM public.github_run_events
+    WHERE workspace_id = $1 AND run_key = $2 AND status = 'sent'
+)
+`
+
+type GitHubRunSentParams struct {
+	WorkspaceID pgtype.UUID
+	RunKey      pgtype.Text
+}
+
+func (q *Queries) GitHubRunSent(ctx context.Context, arg GitHubRunSentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, gitHubRunSent, arg.WorkspaceID, arg.RunKey)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertGitHubRunEvent = `-- name: InsertGitHubRunEvent :one
 INSERT INTO public.github_run_events (workspace_id, integration_id, delivery_id, event)
 VALUES ($1, $2, $3, $4)
@@ -35,4 +111,56 @@ func (q *Queries) InsertGitHubRunEvent(ctx context.Context, arg InsertGitHubRunE
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const markGitHubRunEventSent = `-- name: MarkGitHubRunEventSent :execrows
+UPDATE public.github_run_events
+SET status = 'sent', run_key = $1, last_code = NULL, lease_until = NULL, updated_at = now()
+WHERE id = $2 AND status = 'pending'
+`
+
+type MarkGitHubRunEventSentParams struct {
+	RunKey pgtype.Text
+	ID     int64
+}
+
+func (q *Queries) MarkGitHubRunEventSent(ctx context.Context, arg MarkGitHubRunEventSentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markGitHubRunEventSent, arg.RunKey, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markGitHubRunEventSkipped = `-- name: MarkGitHubRunEventSkipped :exec
+UPDATE public.github_run_events
+SET status = 'skipped', last_code = $1, lease_until = NULL, updated_at = now()
+WHERE id = $2 AND status = 'pending'
+`
+
+type MarkGitHubRunEventSkippedParams struct {
+	LastCode pgtype.Text
+	ID       int64
+}
+
+func (q *Queries) MarkGitHubRunEventSkipped(ctx context.Context, arg MarkGitHubRunEventSkippedParams) error {
+	_, err := q.db.Exec(ctx, markGitHubRunEventSkipped, arg.LastCode, arg.ID)
+	return err
+}
+
+const retryGitHubRunEvent = `-- name: RetryGitHubRunEvent :exec
+UPDATE public.github_run_events
+SET next_attempt_at = $1, last_code = $2, lease_until = NULL, updated_at = now()
+WHERE id = $3 AND status = 'pending'
+`
+
+type RetryGitHubRunEventParams struct {
+	NextAttemptAt pgtype.Timestamptz
+	LastCode      pgtype.Text
+	ID            int64
+}
+
+func (q *Queries) RetryGitHubRunEvent(ctx context.Context, arg RetryGitHubRunEventParams) error {
+	_, err := q.db.Exec(ctx, retryGitHubRunEvent, arg.NextAttemptAt, arg.LastCode, arg.ID)
+	return err
 }

@@ -99,3 +99,9 @@ SELECT text FROM (
     LIMIT 10
 ) history
 ORDER BY happened_at;
+
+-- name: GetOpenWorkSessionByRepoBranch :one
+SELECT * FROM public.work_sessions
+WHERE workspace_id = sqlc.arg(workspace_id) AND lower(repo) = lower(sqlc.arg(repo)) AND branch = sqlc.arg(branch)
+  AND state = 'open'
+ORDER BY updated_at DESC LIMIT 1;

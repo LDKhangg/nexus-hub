@@ -222,6 +222,7 @@ func run() error {
 			alerts.Kick()
 		}
 	}
+	sessionCIReader := buildSessionCI(s, resolver, redactor, integrations, ag.known)
 	workflows, err := buildWorkflowRuntime(pool, s, ag, behaviors, runs, engine, onStepFailure, func(reg *workflow.Registry, store *storage.WorkflowStore) error {
 		var err error
 		if taskStore, err = storage.NewWorkerTaskStore(pool, workerStore, store); err != nil {
@@ -233,7 +234,7 @@ func run() error {
 			Routes: taskStore, Messenger: messenger, Topics: topics, Approvals: behaviors,
 			Devices: workerStore, Telemetry: workerStore, Profiles: behaviors, Thresholds: thresholds, Waker: taskStore,
 			Sessions: taskStore, ReportButtons: reports,
-			SessionCI: buildSessionCI(s, resolver, redactor, integrations, ag.known),
+			SessionCI: sessionCIReader,
 		})
 		step := &behavior.WorkerRunStep{Jobs: workerStore, Routes: taskStore, Instructions: ag.conversations, Queued: workerNotifier}
 		if err := step.Register(reg); err != nil {
@@ -313,7 +314,15 @@ func run() error {
 	}
 	notices.SetStatusObserver(lifecycle.StatusChanged)
 	topics.OnTaskTopicOpen(lifecycle.TopicReopened)
-	services := []serviceWorker{worker, ag.orchestrator, ag.actions, inbox, runs, engine, chatPoller, workflows, lifecycle, &behavior.WorkerSweeper{Store: workerStore}, workerNotifier, quotaFollowUp, &behavior.WorkerTaskSweeper{Store: taskStore}, &behavior.WorkSessionSweeper{Store: sessionStore}, clickUpDrafts, policyGates, alerts, retention}
+	githubEvents, err := storage.NewGitHubRunEventStore(pool)
+	if err != nil {
+		return err
+	}
+	ciNotifier := &behavior.CINotifier{
+		Store: githubEvents, Sessions: sessionStore, Details: sessionCIReader, Topics: topics, Messenger: messenger,
+		Targets: ciTargets{integrations: integrations, ownerChatID: s.OwnerTelegramChatID},
+	}
+	services := []serviceWorker{worker, ag.orchestrator, ag.actions, inbox, runs, engine, chatPoller, workflows, lifecycle, &behavior.WorkerSweeper{Store: workerStore}, workerNotifier, quotaFollowUp, &behavior.WorkerTaskSweeper{Store: taskStore}, &behavior.WorkSessionSweeper{Store: sessionStore}, clickUpDrafts, policyGates, alerts, retention, ciNotifier}
 	// Telegram updates arrive by webhook, or by long polling when the hub
 	// has no public URL (telegram_mode, see settings.TelegramPolling). Both
 	// paths end in the same handler.
@@ -322,10 +331,6 @@ func run() error {
 		services = append(services, buildTelegramPoller(workspaces, integrations, resolver, telegramHandler))
 	} else {
 		log.Print("telegram: receiving updates by webhook")
-	}
-	githubEvents, err := storage.NewGitHubRunEventStore(pool)
-	if err != nil {
-		return err
 	}
 	handler := httpdelivery.NewWebhookHandler(integrations, httpdelivery.NewVerifiedParserFactory(resolver), relay.NewNoticeService(notices)).WithGitHubAcceptor(githubEvents)
 	e := echo.New()

@@ -79,6 +79,20 @@ func (s *WorkSessionStore) SessionForExecution(ctx context.Context, workspaceID 
 	return mapWorkSession(row), nil
 }
 
+// OpenByRepoBranch returns the open session of the workspace on repo and
+// branch; ErrNotFound when there is none.
+func (s *WorkSessionStore) OpenByRepoBranch(ctx context.Context, workspaceID, repo, branch string) (behavior.WorkSession, error) {
+	ws, err := parseDBID(workspaceID)
+	if err != nil || strings.TrimSpace(repo) == "" || strings.TrimSpace(branch) == "" {
+		return behavior.WorkSession{}, behavior.ErrNotFound
+	}
+	row, err := s.q.GetOpenWorkSessionByRepoBranch(ctx, sqlc.GetOpenWorkSessionByRepoBranchParams{WorkspaceID: ws, Repo: repo, Branch: branch})
+	if err != nil {
+		return behavior.WorkSession{}, notFound(err)
+	}
+	return mapWorkSession(row), nil
+}
+
 func (s *WorkSessionStore) CountOpen(ctx context.Context, workspaceID string) (int, error) {
 	ws, err := parseDBID(workspaceID)
 	if err != nil {

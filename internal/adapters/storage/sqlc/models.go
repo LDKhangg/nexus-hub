@@ -384,6 +384,11 @@ type GithubRunEvent struct {
 	Status        string
 	CreatedAt     pgtype.Timestamptz
 	UpdatedAt     pgtype.Timestamptz
+	Attempts      int32
+	NextAttemptAt pgtype.Timestamptz
+	LeaseUntil    pgtype.Timestamptz
+	LastCode      pgtype.Text
+	RunKey        pgtype.Text
 }
 
 type HubThread struct {
