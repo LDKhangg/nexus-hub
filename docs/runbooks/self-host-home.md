@@ -4,7 +4,8 @@ This guide runs Nexus-Hub on a home Linux machine that stays on. It receives
 ClickUp webhooks and Telegram messages through a public HTTPS tunnel. It covers
 Phase 1 notices, the Phase 2 agent and Phase 3 behaviors with Telegram commands,
 (section 9) PR auto-approve from ClickUp Chat DMs and (section 10) Telegram
-reports when someone tags you in ClickUp.
+reports when someone tags you in ClickUp, and (section 13) Telegram notices
+when a GitHub workflow run finishes.
 
 See `docs/configuration.md` for every environment variable and runtime setting,
 including defaults, limits, credential handling and migration order.
@@ -946,6 +947,68 @@ defence in depth rather than a kernel-level destination filter. The sandbox
 binds only the command workspace and its private HOME as writable. The existing
 `max_clone_bytes` preflight, watcher, and final size check enforce the workspace
 disk cap on host paths outside the sandbox.
+
+## 13. CI notifications (GitHub workflow runs)
+
+The hub tells you in Telegram when a GitHub Actions workflow run finishes.
+It listens to the GitHub App "Workflow runs" webhook.
+
+### What is reported and where
+
+- A run on a session branch goes to the topic of the session that owns the
+  branch.
+- A run on `develop`, `main` or the repository's default branch goes to the
+  fixed "CI" topic (the General chat when topics are off).
+- Green: one line (workflow, repo, branch, short sha, verdict).
+- Red: the same line plus the failed tests, read from the CI of the same
+  workflow run. If that read fails, the message is still sent without them.
+- Not reported: cancelled and skipped runs, runs from forks, and runs on
+  other branches that have no session.
+- One message per run attempt. A re-run of the same run gets its own message.
+- If Telegram or the lookup fails, the hub retries with a wait that starts at
+  30 seconds, doubles, and is capped at 30 minutes. It gives up after 8
+  attempts.
+
+### Set up
+
+Generate a random secret and give it to the hub on stdin, never in argv:
+
+```sh
+openssl rand -hex 32 | nh github-webhook init --workspace-id $WS [--target <telegram integration id>]
+```
+
+`--target` is needed only when the workspace has more than one enabled
+Telegram integration. Keep the printed `callback_path`
+(`/webhook/github/<integration id>`). The secret must have at least 20
+characters. Keep a copy in your password manager: the next step needs the
+same value, and it is not shown again.
+
+### GitHub App settings
+
+In the GitHub App settings:
+
+- Webhook: active.
+- Webhook URL: `https://<hub domain><callback_path>`.
+- Content type: `application/json`.
+- Secret: the same secret as above.
+- Permissions: Repository, Actions: Read-only.
+- Subscribe to events: Workflow runs.
+
+`/webhook/*` already bypasses Cloudflare Access, so no change is needed there.
+
+### Check
+
+Open the App, "Advanced", "Recent Deliveries". A real run answers `200`. A
+"ping" delivery answers `200` with `{"status":"ignored"}`, which is correct.
+`401` means the secret in GitHub differs from the one stored in the hub. `404`
+means a wrong `callback_path`.
+
+### Rotate and turn off
+
+- Rotate: run the `init` command again with a new secret, then paste the new
+  secret into the App settings. The callback path stays the same.
+- Turn off: there is no hub command for it. Set the App webhook to inactive
+  (or remove it); the hub then receives nothing.
 
 ## Conversations and control (Phase 6)
 
