@@ -974,14 +974,18 @@ It listens to the GitHub App "Workflow runs" webhook.
 Generate a random secret and give it to the hub on stdin, never in argv:
 
 ```sh
-openssl rand -hex 32 | nh github-webhook init --workspace-id $WS [--target <telegram integration id>]
+umask 077
+openssl rand -hex 32 > /tmp/gh-webhook-secret
+nh github-webhook init --workspace-id $WS [--target <telegram integration id>] < /tmp/gh-webhook-secret
+cat /tmp/gh-webhook-secret   # copy it into the GitHub App (next step)
+shred -u /tmp/gh-webhook-secret
 ```
 
 `--target` is needed only when the workspace has more than one enabled
 Telegram integration. Keep the printed `callback_path`
 (`/webhook/github/<integration id>`). The secret must have at least 20
-characters. Keep a copy in your password manager: the next step needs the
-same value, and it is not shown again.
+characters. The hub never shows it again: paste it into the GitHub App
+before you delete the file, or keep it in your password manager.
 
 ### GitHub App settings
 
