@@ -149,6 +149,11 @@ func reviewComment(rc RunContext, pr PRRef) (text, source string) {
 	if spec == nil {
 		return "", ""
 	}
+	for _, c := range DecodeRunActions(rc.Run.RunActions).Comments {
+		if c.Repo == pr.Repo && c.Number == pr.Number && c.Text != "" {
+			return c.Text, c.Source
+		}
+	}
 	if t := poolComment(spec.Comments, rc.Run.ID, pr.Repo, pr.Number); t != "" {
 		return t, CommentSourcePool
 	}

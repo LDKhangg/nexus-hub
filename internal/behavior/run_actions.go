@@ -72,6 +72,19 @@ type RunActionsResult struct {
 	// Verdict is the run's model verdict (behaviors with a verdict block),
 	// recorded by the model step before any run-level action runs.
 	Verdict *RunVerdict `json:"verdict,omitempty"`
+	// Comments are the review texts written for the run's pull requests
+	// before its actions ran (behaviors with a review block), so a retry
+	// posts the same text and makes no second model call.
+	Comments []RunReviewComment `json:"comments,omitempty"`
+}
+
+// RunReviewComment is the stored review text of one pull request. Text is
+// our own cleaned comment; Source is CommentSourceAI or CommentSourcePool.
+type RunReviewComment struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Text   string `json:"text,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 // RunVerdict is a run's model verdict as stored. Summary is model output,
@@ -388,6 +401,55 @@ func (e *Engine) callRunWrite(ctx context.Context, rc RunContext, env runActionE
 		policy.Accounts = env.cfg.Tools.Accounts
 	}
 	return e.d.Callers(rc.Run, scope, policy, env.cfg.ClickUpTokenRef).Call(ctx, 1, tool, raw)
+}
+
+// ReviewDiffReader reads a pull request's change for the AI review comment.
+// The Engine implements it; the run worker uses it when the run's
+// RunActionRunner does.
+type ReviewDiffReader interface {
+	PRDiff(ctx context.Context, rc RunContext, account, repo string, number, maxBytes int) (string, error)
+}
+
+var _ ReviewDiffReader = (*Engine)(nil)
+
+// reviewDiffOutputCap is the executor output cap of a diff read: the
+// largest max_bytes plus room for the executor's own truncation marker.
+const reviewDiffOutputCap = 210000
+
+// DiffError is a failed diff read; Code is a safe tool or engine code.
+type DiffError struct{ Code string }
+
+func (e *DiffError) Error() string { return "behavior: pr diff failed: " + e.Code }
+
+// PRDiff runs github_pr_diff as account through the action executor (only
+// that tool enabled, the source's GitHub accounts) and returns its text.
+// A failure is a *DiffError with a safe code, or the context's error.
+func (e *Engine) PRDiff(ctx context.Context, rc RunContext, account, repo string, number, maxBytes int) (string, error) {
+	cfg, err := e.d.Policies.RunPolicy(ctx, rc.Run.WorkspaceID, rc.Trigger.IntegrationID)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return "", cerr
+		}
+		return "", &DiffError{Code: CodePolicyUnavailable}
+	}
+	raw, err := json.Marshal(map[string]any{"account": account, "repo": repo, "number": number, "max_bytes": maxBytes})
+	if err != nil {
+		return "", &DiffError{Code: "invalid_input"}
+	}
+	policy := tenant.ToolPolicyConfig{Enabled: []string{ToolPRDiff}, MaxWritesPerJob: runActionMaxWrites, Accounts: cfg.Tools.Accounts}
+	scope := fmt.Sprintf("behavior_run_diff:%d:%s#%d", rc.Run.ID, repo, number)
+	res := e.d.Callers(rc.Run, scope, policy, cfg.ClickUpTokenRef).Call(ctx, 1, ToolPRDiff, raw)
+	if cerr := ctx.Err(); cerr != nil {
+		return "", cerr
+	}
+	if res.IsError || res.Status != tools.StatusOK {
+		code := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(res.Content, "error: "), "denied: "))
+		if !codeRe.MatchString(code) {
+			code = "diff_failed"
+		}
+		return "", &DiffError{Code: code}
+	}
+	return res.Content, nil
 }
 
 // writeStatus maps a write tool result to a run-level status and code.
@@ -767,7 +829,7 @@ func (e *Engine) undoRunActions(ctx context.Context, rc RunContext, r UndoReques
 // "" when it had none. The text is our own cleaned comment; clean still
 // runs over it.
 func reviewCommentLine(t texts, po RunPROutcome, clean func(string) string) string {
-	if po.Comment == "" {
+	if po.Comment == "" || !passed(po.Status) {
 		return ""
 	}
 	c := strings.Join(strings.Fields(clean(po.Comment)), " ")

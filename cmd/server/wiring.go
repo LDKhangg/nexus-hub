@@ -116,6 +116,8 @@ func buildToolRegistry(s settings.Settings, resolver *secrets.Resolver, redactor
 	// the owner's pat account, react to a ClickUp Chat message). They are
 	// ActionOnly: offered and run only by the behavior action executor.
 	all = append(all, githubtools.NewApproveTool(gh, directory))
+	// Read of a pull request's change for the AI review comment (ActionOnly).
+	all = append(all, githubtools.NewDiffTool(gh))
 	all = append(all, clickuptools.NewChatReactionTool(apiClient, resolver, clickupchat.New(apiClient)))
 	// Undo of a run-level reaction (/undo), also ActionOnly.
 	all = append(all, clickuptools.NewChatReactionRemoveTool(apiClient, resolver, clickupchat.New(apiClient)))

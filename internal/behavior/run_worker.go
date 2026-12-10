@@ -738,6 +738,9 @@ func (w *RunWorker) runActions(ctx context.Context, rc RunContext) (*runOutcome,
 	if w.d.RunActions == nil {
 		return runFail(CodeRunActionsUnavailable), nil
 	}
+	if err := w.reviewComments(ctx, &rc); err != nil {
+		return nil, err
+	}
 	writes := w.writesFor(&rc)
 	save := func(ctx context.Context, result json.RawMessage) error {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runActionSaveTimeout)

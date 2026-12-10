@@ -22,6 +22,7 @@ func Tools() []tools.Tool {
 	all = append(all, githubtools.NewWriteTools(nil, nil)...)
 	all = append(all, githubtools.NewDangerousTools(nil, nil)...)
 	all = append(all, githubtools.NewApproveTool(nil))
+	all = append(all, githubtools.NewDiffTool(nil))
 	all = append(all, clickuptools.NewTaskTool(nil, nil))
 	all = append(all, clickuptools.NewWriteTools(nil, nil)...)
 	all = append(all, clickuptools.NewChatReactionTool(nil, nil, nil), clickuptools.NewChatReactionRemoveTool(nil, nil, nil))
