@@ -1527,7 +1527,9 @@ editing `worker.yaml` on the PC: `claude.model`, `opencode.model`,
 `^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$`.
 
 - `/worker config` shows the effective values and where each comes from.
-- `/worker set <key> <value>` and `/worker unset <key>` change one key.
+- `/worker set <device> <key> <value>` and `/worker unset <device> <key>`
+  change one key of one device (for example
+  `/worker set pc limits.max_turns 30`).
 - A change applies from the next job; a running job keeps the values it
   started with. A value the worker refuses is ignored for that job (the
   `worker.yaml` value is used) and the result reports its key code.
@@ -1535,7 +1537,8 @@ editing `worker.yaml` on the PC: `claude.model`, `opencode.model`,
   stay in `worker.yaml` on the PC.
 - Rollout order: deploy the hub first, then update the PC worker. Until the
   worker is updated, `/worker config` says "Máy chưa cập nhật..." for that
-  device and no setting is sent to it.
+  device. The hub still sends the settings in its leases, but an old worker
+  ignores them and keeps its `worker.yaml` values.
 
 ### Offline, revoke, lost laptop
 
