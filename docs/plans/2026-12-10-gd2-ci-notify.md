@@ -1,6 +1,6 @@
 # GĐ2 — CI result notifications from GitHub webhooks
 
-**Status:** DRAFT 2026-12-10, waits for the owner's approval.
+**Status:** APPROVED 2026-12-10 by the owner in chat ("duyệt").
 
 **Goal:** When a GitHub Actions run finishes on a `/session` branch or on
 the default branches (`develop`, `main`), the owner gets one Telegram
