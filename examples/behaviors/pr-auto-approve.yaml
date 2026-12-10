@@ -27,6 +27,14 @@
 #   then add the reaction only if every approval succeeded, then report on
 #   Telegram. A message that reads like instructions to the AI has its
 #   confidence capped below the threshold, so it is never approved.
+# - Review comment: after the approve gate passed, the model writes one or two
+#   sentences about the PR from its diff (one extra model call per PR, its
+#   cost counted in the run) and the approval carries that text. Any failure
+#   (no provider, no diff, bad output) uses a random line from review.comments.
+#   The text is cleaned first: no mentions, links or code, at most 400
+#   characters. The comment never decides the approval. A PR that is already
+#   approved gets no second comment. A dry run shows the comment without
+#   posting it. Remove the review block to approve with no text.
 # - dry_run: true writes nothing and the Telegram report says "would
 #   approve / would react". Switch it to false once the reports look right.
 # - Anyone who can DM me can get a PR approved by asking (owner decision).
@@ -68,6 +76,27 @@ instructions: |
 verdict:
   labels: ["approve_request", "other"]
   min_confidence: 0.8
+
+# Review comment on each approval. The diff sent to the model is capped at
+# max_diff_bytes (default 60000 when not set here).
+review:
+  ai: true
+  comments:
+    - "LGTM, cảm ơn nhé!"
+    - "Looks good to me, thanks!"
+    - "Đã xem qua, ổn rồi nhé."
+    - "Nice work, approved."
+    - "Ok em, anh duyệt nhé."
+    - "Reviewed, looks fine to me."
+    - "Thay đổi ổn, cảm ơn em."
+    - "All good here, thanks for the PR."
+    - "Duyệt nhé, cảm ơn!"
+    - "Looks solid, approving."
+    - "Mình xem rồi, không thấy vấn đề gì."
+    - "Thanks for the update, LGTM."
+    - "Ổn rồi, merge được nhé."
+    - "Clean change, approved."
+    - "Đã check, OK nhé!"
 
 actions:
   run:
