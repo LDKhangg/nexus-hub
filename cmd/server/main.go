@@ -323,7 +323,11 @@ func run() error {
 	} else {
 		log.Print("telegram: receiving updates by webhook")
 	}
-	handler := httpdelivery.NewWebhookHandler(integrations, httpdelivery.NewVerifiedParserFactory(resolver), relay.NewNoticeService(notices))
+	githubEvents, err := storage.NewGitHubRunEventStore(pool)
+	if err != nil {
+		return err
+	}
+	handler := httpdelivery.NewWebhookHandler(integrations, httpdelivery.NewVerifiedParserFactory(resolver), relay.NewNoticeService(notices)).WithGitHubAcceptor(githubEvents)
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
@@ -337,6 +341,7 @@ func run() error {
 	})
 	httpdelivery.NewWorkerHandler(workerStore, workerStore).WithLeases(workerStore, &behavior.LocalTaskInstructions{Routes: taskStore, Reader: ag.conversations}).WithSessionHelper(workerNotifier).Register(e)
 	e.POST("/webhook/telegram/:integrationID", telegramHandler.Handle, webhookMetrics(ops.hub, metrics.SourceTelegram))
+	e.POST("/webhook/github/:integrationID", handler.HandleGitHub, webhookMetrics(ops.hub, metrics.SourceGitHub))
 	e.POST("/webhook/:source/:integrationID", handler.HandleWebhook, webhookMetrics(ops.hub, ""))
 	// /metrics is never on the public server: its own loopback listener
 	// (metrics_addr) stops with the background workers.

@@ -26,6 +26,13 @@ type ClickUpNoticeConfig struct {
 	MentionsOnly                                                                 bool
 }
 
+// GitHubWebhookConfig is the config of a github webhook source integration:
+// the secret reference that verifies X-Hub-Signature-256 and the Telegram
+// integration the CI notices go to.
+type GitHubWebhookConfig struct {
+	WebhookSecretRef, TargetIntegrationID string
+}
+
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // LegacyEnvRefPrefix marks a reference resolved from the process environment.
@@ -54,6 +61,14 @@ func ParseClickUpNoticeConfig(m map[string]any) (ClickUpNoticeConfig, error) {
 		}
 	}
 	c.MentionsOnly, _ = m["notice_mentions_only"].(bool)
+	return c, nil
+}
+func ParseGitHubWebhookConfig(m map[string]any) (GitHubWebhookConfig, error) {
+	ref, refOK := credentialRef(m, "webhook_secret")
+	c := GitHubWebhookConfig{WebhookSecretRef: ref, TargetIntegrationID: stringField(m, "target_integration_id")}
+	if !refOK || !ValidUUID(c.TargetIntegrationID) {
+		return c, errors.New("invalid GitHub webhook configuration")
+	}
 	return c, nil
 }
 func ParseTelegramTargetConfig(m map[string]any) (TelegramTargetConfig, error) {
@@ -101,6 +116,12 @@ func ValidUUID(id string) bool {
 func ValidateClickUpSource(s WebhookIntegration) error {
 	if !s.IsEnabled || s.Platform != "clickup" || (s.Role != IntegrationRoleSource && s.Role != IntegrationRoleBoth) {
 		return errors.New("ineligible ClickUp source")
+	}
+	return nil
+}
+func ValidateGitHubSource(s WebhookIntegration) error {
+	if !s.IsEnabled || s.Platform != "github" || (s.Role != IntegrationRoleSource && s.Role != IntegrationRoleBoth) {
+		return errors.New("ineligible GitHub source")
 	}
 	return nil
 }

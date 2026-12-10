@@ -30,6 +30,7 @@ const (
 const (
 	SourceTelegram = "telegram"
 	SourceClickUp  = "clickup"
+	SourceGitHub   = "github"
 	SourceOther    = "other"
 )
 
@@ -204,7 +205,7 @@ func (h *Hub) WebhookLatency(source string, d time.Duration) {
 		return
 	}
 	switch source {
-	case SourceTelegram, SourceClickUp:
+	case SourceTelegram, SourceClickUp, SourceGitHub:
 	default:
 		source = SourceOther
 	}

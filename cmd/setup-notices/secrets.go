@@ -86,7 +86,7 @@ func secretCommand(ctx context.Context, pool *pgxpool.Pool, args []string, out i
 			return err
 		}
 		if !tenant.ValidCredentialRef(*name) || !secrets.Kinds[*kind] {
-			return errors.New("secret set requires a valid --name and --kind (telegram_bot|clickup_token|clickup_webhook|github_pat|github_app_key|anthropic_key)")
+			return errors.New("secret set requires a valid --name and --kind (telegram_bot|clickup_token|clickup_webhook|github_pat|github_app_key|anthropic_key|github_webhook)")
 		}
 		value, err := readSecretValue()
 		if err != nil {

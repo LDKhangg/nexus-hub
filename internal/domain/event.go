@@ -22,6 +22,10 @@ const (
 	// EventAssigneeChanged is a ClickUp assignee addition. It only feeds
 	// behavior triggers; it never produces a notice or an agent job.
 	EventAssigneeChanged EventType = "assignee_changed"
+	// EventWorkflowRun is a completed GitHub Actions workflow run. It is
+	// stored for the CI notice consumer and never enters the ClickUp notice
+	// path.
+	EventWorkflowRun EventType = "github.workflow_run"
 )
 
 // ErrIgnoredEvent được parser trả về khi webhook hợp lệ nhưng không cần xử lý

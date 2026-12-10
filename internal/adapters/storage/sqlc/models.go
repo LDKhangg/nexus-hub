@@ -374,6 +374,18 @@ type ExecutionStep struct {
 	UpdatedAt        pgtype.Timestamptz
 }
 
+// Backend-only GitHub workflow_run events, one row per X-GitHub-Delivery.
+type GithubRunEvent struct {
+	ID            int64
+	WorkspaceID   pgtype.UUID
+	IntegrationID pgtype.UUID
+	DeliveryID    string
+	Event         []byte
+	Status        string
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+}
+
 type HubThread struct {
 	ID            pgtype.UUID
 	WorkspaceID   pgtype.UUID

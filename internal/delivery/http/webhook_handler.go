@@ -24,10 +24,18 @@ type WebhookHandler struct {
 	integrations WebhookIntegrationLookup
 	parsers      VerifiedParserFactory
 	acceptor     relay.NoticeAcceptor
+	github       relay.NoticeAcceptor
 }
 
 func NewWebhookHandler(integrations WebhookIntegrationLookup, parsers VerifiedParserFactory, acceptor relay.NoticeAcceptor) *WebhookHandler {
 	return &WebhookHandler{integrations: integrations, parsers: parsers, acceptor: acceptor}
+}
+
+// WithGitHubAcceptor sets where GitHub workflow_run events are stored. Without
+// it the github endpoint answers 503.
+func (h *WebhookHandler) WithGitHubAcceptor(a relay.NoticeAcceptor) *WebhookHandler {
+	h.github = a
+	return h
 }
 
 func (h *WebhookHandler) HandleWebhook(c echo.Context) error {
@@ -35,6 +43,9 @@ func (h *WebhookHandler) HandleWebhook(c echo.Context) error {
 	id := c.Param("integrationID")
 	if !tenant.ValidUUID(id) {
 		return respond(http.StatusBadRequest, "invalid integration")
+	}
+	if c.Param("source") == "github" {
+		return h.handleGitHub(c, id)
 	}
 	if c.Param("source") != "clickup" {
 		return respond(http.StatusNotFound, "unknown integration")

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	githubwebhook "github.com/LDKhangg/nexus-hub/internal/adapters/github/webhook"
 	"github.com/LDKhangg/nexus-hub/internal/adapters/sources/clickup"
 	"github.com/LDKhangg/nexus-hub/internal/domain"
 	"github.com/LDKhangg/nexus-hub/internal/tenant"
@@ -45,6 +46,9 @@ func NewVerifiedParserFactory(resolver SecretResolver) *IntegrationParserFactory
 const secretResolveTimeout = 5 * time.Second
 
 func (f *IntegrationParserFactory) ForIntegration(integration tenant.WebhookIntegration) (VerifiedEventParser, error) {
+	if integration.Platform == "github" {
+		return f.githubParser(integration)
+	}
 	if err := tenant.ValidateClickUpSource(integration); err != nil {
 		return nil, ErrUnknownSource
 	}
@@ -62,6 +66,26 @@ func (f *IntegrationParserFactory) ForIntegration(integration tenant.WebhookInte
 		return nil, errors.New("webhook secret unavailable")
 	}
 	return clickup.NewClickUpParser(secret, cfg.OwnSenderID), nil
+}
+
+func (f *IntegrationParserFactory) githubParser(integration tenant.WebhookIntegration) (VerifiedEventParser, error) {
+	if err := tenant.ValidateGitHubSource(integration); err != nil {
+		return nil, ErrUnknownSource
+	}
+	cfg, err := tenant.ParseGitHubWebhookConfig(integration.Config)
+	if err != nil {
+		return nil, err
+	}
+	if f.resolver == nil {
+		return nil, errors.New("webhook secret unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), secretResolveTimeout)
+	defer cancel()
+	secret, err := f.resolver.Resolve(ctx, integration.WorkspaceID, cfg.WebhookSecretRef)
+	if err != nil || secret == "" {
+		return nil, errors.New("webhook secret unavailable")
+	}
+	return githubwebhook.NewParser(secret), nil
 }
 
 type WebhookFactory struct {

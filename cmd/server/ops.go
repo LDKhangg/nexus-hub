@@ -141,8 +141,11 @@ func webhookMetrics(hub *metrics.Hub, fixedSource string) echo.MiddlewareFunc {
 			source := fixedSource
 			if source == "" {
 				source = metrics.SourceOther
-				if c.Param("source") == metrics.SourceClickUp {
+				switch c.Param("source") {
+				case metrics.SourceClickUp:
 					source = metrics.SourceClickUp
+				case metrics.SourceGitHub:
+					source = metrics.SourceGitHub
 				}
 			}
 			hub.WebhookLatency(source, time.Since(started))

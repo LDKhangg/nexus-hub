@@ -76,7 +76,7 @@ func commandFlags(name string) *flag.FlagSet {
 
 func runCommand(ctx context.Context, pool *pgxpool.Pool, args []string, out io.Writer, lookup func(string) (string, bool)) error {
 	if len(args) == 0 {
-		return errors.New("usage: setup-notices init|seed|bind-webhook|inspect|retry-failed|master-key|secret|migrate-secrets|settings|enable-agent|disable-agent|github-account|github-repo|github-check|behavior|telegram|trace|runs|profile|memory|llm|source|contact|report-prefs|report-template|workflow|execution|status|retention|assistant|worker|policy")
+		return errors.New("usage: setup-notices init|seed|bind-webhook|inspect|retry-failed|master-key|secret|migrate-secrets|settings|enable-agent|disable-agent|github-account|github-repo|github-check|behavior|telegram|trace|runs|profile|memory|llm|source|contact|report-prefs|report-template|workflow|execution|status|retention|assistant|worker|policy|github-webhook")
 	}
 	switch args[0] {
 	case "init":
@@ -97,6 +97,8 @@ func runCommand(ctx context.Context, pool *pgxpool.Pool, args []string, out io.W
 		return setAgentEnabled(ctx, pool, args[0], args[1:], out, false)
 	case "github-account":
 		return githubAccountCommand(ctx, pool, args[1:], out)
+	case "github-webhook":
+		return githubWebhookCommand(ctx, pool, args[1:], out, lookup)
 	case "github-repo":
 		return githubRepoCommand(ctx, pool, args[1:], out)
 	case "behavior":
