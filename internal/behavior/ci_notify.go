@@ -28,6 +28,7 @@ const (
 	ciBackoffCap    = 30 * time.Minute
 	ciMaxBytes      = 4000
 	msgCICommitLogs = "Không đọc được log test của commit này."
+	msgCIRunLogs    = "Không đọc được log test của workflow này."
 )
 
 // CIRunEvent is one stored workflow_run event leased by the notifier. Meta
@@ -353,6 +354,9 @@ func ciDetailLines(meta map[string]string, d CIRunDetails, failureLines int) str
 	if s.HeadSHA == "" || !strings.EqualFold(s.HeadSHA, strings.TrimSpace(meta["head_sha"])) {
 		return "\n" + msgCICommitLogs
 	}
+	if ciRunURL(s.RunURL) == "" || ciRunURL(s.RunURL) != ciRunURL(meta["html_url"]) {
+		return "\n" + msgCIRunLogs
+	}
 	if s.LogsUnavailable {
 		return "\n" + msgSessionCILogsMissing
 	}
@@ -393,6 +397,23 @@ func ciURL(u string) string {
 	for _, r := range u {
 		if r <= ' ' || r == 0x7f {
 			return ""
+		}
+	}
+	return u
+}
+
+// ciRunURL normalizes a run link for comparison: trimmed, without query or
+// fragment and without a trailing "/attempts/<n>" (GitHub adds it for re-runs).
+func ciRunURL(u string) string {
+	u = strings.TrimSpace(u)
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	u = strings.TrimRight(u, "/")
+	if i := strings.LastIndex(u, "/attempts/"); i >= 0 {
+		rest := u[i+len("/attempts/"):]
+		if rest != "" && strings.Trim(rest, "0123456789") == "" {
+			u = u[:i]
 		}
 	}
 	return u
